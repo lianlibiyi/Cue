@@ -726,6 +726,79 @@
       .replace(/'/g, "&#39;");
   }
 
+  /* ---------- 网盘提供方辅助（115 / 百度网盘） ---------- */
+
+  function driveConnection(kind) {
+    return (state.data?.connections || []).find((c) => c.kind === kind && c.enabled !== false) || null;
+  }
+
+  function p115Connection() {
+    return driveConnection("p115");
+  }
+
+  function baiduConnection() {
+    return driveConnection("baidu");
+  }
+
+  function driveShortLabel() {
+    return state.data?.drive?.kind === "baidu" ? "百度网盘" : "115";
+  }
+
+  function driveFullLabel() {
+    return state.data?.drive?.kind === "baidu" ? "百度网盘" : "115 网盘";
+  }
+
+  function uiDriveTab(data = state.data) {
+    if (!data || data.mode !== "115") return data?.mode || "magnet";
+    return data.drive?.kind === "baidu" ? "baidu" : "115";
+  }
+
+  function baiduCookieFormHtml({ scope, rootVal, inputId, btnId }) {
+    return `
+        <p class="step-desc">在浏览器登录 pan.baidu.com 后按 F12 打开开发者工具，在「网络 / Network」里任选一个请求，复制请求头中的 Cookie（至少包含 BDUSS，推荐同时包含 STOKEN）粘贴到下方，即可把影片自动离线存入百度网盘。</p>
+        <div class="stack">
+          <input id="${inputId}" class="input" type="password" autocomplete="off" placeholder="粘贴百度网盘 Cookie（BDUSS=...; STOKEN=...）" aria-label="百度网盘 Cookie" />
+          <div class="input-row">
+            <input id="${scope === "setup" ? "setup-root-input" : "settings-root-input"}" class="input" type="text" value="${esc(rootVal)}" placeholder="默认保存目录：/Cue影音" aria-label="百度网盘保存目录" />
+            <button type="button" class="primary btn-sm" id="${btnId}" data-action="baidu-bind" data-scope="${scope}">连接百度网盘</button>
+          </div>
+        </div>
+        <div id="folder-slot">${state.folderBrowser?.scope === scope ? renderFolderBrowserHtml() : ""}</div>
+    `;
+  }
+
+  function baiduConnectedHtml({ scope, conn, rootVal }) {
+    return `
+        <div class="connected-bar">
+          <div class="connected-title">
+            <span class="status-dot ok" aria-hidden="true"></span>
+            <span>已连接 · ${esc(conn.config?.account || conn.name)}</span>
+          </div>
+          <div class="row-actions">
+            <button type="button" class="text-link danger" data-action="unbind-baidu">解绑百度网盘</button>
+          </div>
+        </div>
+        <div class="stack">
+          <label class="field-label" for="${scope === "setup" ? "setup-root-input" : "settings-root-input"}">${scope === "setup" ? "影片保存到百度网盘的哪个目录（飞牛影视或 Infuse 直接挂该目录）" : "保存目录（选目录点“选这里”会自动保存）"}</label>
+          <div class="input-row">
+            <input id="${scope === "setup" ? "setup-root-input" : "settings-root-input"}" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" />
+            <button type="button" class="ghost btn-sm" data-action="folder-browse" data-scope="${scope}">${scope === "setup" ? "选择目录" : "浏览目录"}</button>
+            ${scope === "settings" ? `<button type="button" class="primary btn-sm" data-action="save-folder">保存目录</button>` : ""}
+          </div>
+        </div>
+        <div id="folder-slot">${state.folderBrowser?.scope === scope ? renderFolderBrowserHtml() : ""}</div>
+        <details class="baidu-cookie-details" style="margin-top:10px;">
+          <summary>更换 Cookie（换号或登录失效时）</summary>
+          <div class="stack" style="margin-top:8px;">
+            <input id="${scope === "setup" ? "setup-baidu-cookie-input" : "settings-baidu-cookie-input"}" class="input" type="password" autocomplete="off" placeholder="粘贴新的百度网盘 Cookie（BDUSS=...; STOKEN=...）" aria-label="百度网盘 Cookie" />
+            <div class="btn-row">
+              <button type="button" class="primary btn-sm" data-action="baidu-bind" data-scope="${scope}">更新百度网盘连接</button>
+            </div>
+          </div>
+        </details>
+    `;
+  }
+
   const LEADING_TECH_OR_YEAR_RE =
     /^(?:[\[【(（]\s*)?(?:(?:19|20)\d{2}\b|(?:2160p|1080[pi]|720p|480p|4k|8k|uhd|ultrahd|hdr\d*\+?|dovi|dv|dolby|bluray|blu-ray|bdmv|bdiso|iso|remux|web-?dl|webrip|bdrip|hdtv|x26[45]|h\.?26[45]|hevc|avc|aac|ac3|dts|truehd|atmos|10bit|60fps|120fps|国语|国英|国粤|双语|中字|中文字幕|简繁|原盘|蓝光|杜比)(?=$|[^A-Za-z0-9]))/i;
 
@@ -1371,14 +1444,14 @@
       let metaText = `${f.year} · ${f.spec}`;
       if (is115Mode && matchedTask?.status === "completed") {
         statusTone = "ok";
-        metaText = `${f.year} · 已入库 115`;
+        metaText = `${f.year} · 已入库 ${driveShortLabel()}`;
       } else if (
         is115Mode &&
         matchedTask &&
         ["queued", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
       ) {
         statusTone = "blue";
-        metaText = `${f.year} · 正在存 115`;
+        metaText = `${f.year} · 正在存 ${driveShortLabel()}`;
       }
       return {
         key: f.key,
@@ -1432,7 +1505,7 @@
           matchedWl?.poster || localMatch?.poster || makeFallbackPoster(clean, t.year || matchedWl?.year);
 
         let statusTone = "ok";
-        let statusMeta = "已入库 115";
+        let statusMeta = `已入库 ${driveShortLabel()}`;
         if (t.status === "downloading") {
           const pct = Math.round(t.progress || 0);
           statusTone = "blue";
@@ -1481,7 +1554,7 @@
 
       if (is115Mode && linkedTask?.status === "completed") {
         statusTone = "ok";
-        statusMeta = "已入库 115";
+        statusMeta = `已入库 ${driveShortLabel()}`;
       } else if (w.status === "ready_magnet" && w.best_magnet) {
         const rTag = formatRes(w.best_resolution);
         statusTone = "ok";
@@ -1549,18 +1622,18 @@
       if (d.mode === "115") {
         if (d.has_115) {
           modeDot.classList.add("ok");
-          const acct = d.drive?.config?.account || d.drive?.name || "115";
-          modeLabel.textContent = "115 自动入库";
+          const acct = d.drive?.config?.account || d.drive?.name || driveShortLabel();
+          modeLabel.textContent = `${driveShortLabel()} 自动入库`;
           modePill.title = `${acct} · 保存到 ${d.drive?.config?.root || "/Cue影音"}`;
         } else {
           modeDot.classList.add("warn");
-          modeLabel.textContent = "连接 115";
-          modePill.title = "点击扫码连接 115 网盘或切换纯复制磁力";
+          modeLabel.textContent = "连接网盘";
+          modePill.title = "点击连接 115 / 百度网盘或切换纯复制磁力";
         }
       } else {
         modeDot.classList.add("blue");
         modeLabel.textContent = "纯复制磁力";
-        modePill.title = "当前为纯复制磁力模式 · 点击可连接 115 网盘";
+        modePill.title = "当前为纯复制磁力模式 · 点击可连接 115 / 百度网盘";
       }
     }
 
@@ -1605,7 +1678,7 @@
     if (openSheetLabel && openSheetBtn) {
       if (d.mode === "115") {
         openSheetLabel.textContent = "列表 / 任务";
-        openSheetBtn.title = "查看豆瓣想看列表与 115 入库任务";
+        openSheetBtn.title = `查看豆瓣想看列表与 ${driveShortLabel()} 入库任务`;
       } else {
         openSheetLabel.textContent = "列表";
         openSheetBtn.title = "查看想看片单列表";
@@ -1628,10 +1701,10 @@
       if (d.mode === "115") {
         const completedCount = (d.tasks || []).filter((t) => t.status === "completed").length;
         if (d.douban) {
-          return `${doubanDisplayName(d.douban)} 的豆瓣想看 ${wlCount} 部 · 已入 115 网盘 ${completedCount} 部`;
+          return `${doubanDisplayName(d.douban)} 的豆瓣想看 ${wlCount} 部 · 已入 ${d.drive?.kind === "baidu" ? "百度网盘" : "115 网盘"} ${completedCount} 部`;
         }
         if (completedCount > 0) {
-          return `我的片库 · 已入 115 网盘 ${completedCount} 部`;
+          return `我的片库 · 已入 ${d.drive?.kind === "baidu" ? "百度网盘" : "115 网盘"} ${completedCount} 部`;
         }
         return "绑定豆瓣或存入影片后，你的私人海报墙会自动呈现在这里";
       }
@@ -1651,8 +1724,8 @@
     }
     if (d.mode === "115") {
       return d.has_115
-        ? "在豆瓣点一下「想看」，自动收 4K / 1080P 高清片存入 115 网盘"
-        : "点海报即刻搜 4K 高清片；连接 115 后可全自动离线入库";
+        ? `在豆瓣点一下「想看」，自动收 4K / 1080P 高清片存入${driveFullLabel()}`
+        : "点海报即刻搜 4K 高清片；连接 115 或百度网盘后可全自动离线入库";
     }
     return "点任意海报即刻搜 4K / 1080P 高清片源，一键复制磁力链";
   }
@@ -2090,7 +2163,7 @@
       return `
         <div class="mine-empty-stage">
           <h2 class="mine-empty-title">在你的设备上开启私人片单与自动入库</h2>
-          <p class="mine-empty-desc">当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可扫码绑定 115 与豆瓣「想看」24 小时自动入库，登录态 100% 保存在你本地。</p>
+          <p class="mine-empty-desc">当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定 115 / 百度网盘与豆瓣「想看」24 小时自动入库，登录态 100% 保存在你本地。</p>
           <div class="mine-empty-actions">
             <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
             <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 4K 精选</button>
@@ -2610,17 +2683,17 @@
 
         if (mode === "115") {
           if (matchedTask && matchedTask.status === "completed") {
-            primaryBtn = `<span class="badge ok">已入库 115</span>`;
+            primaryBtn = `<span class="badge ok">已入库 ${driveShortLabel()}</span>`;
           } else if (
             matchedTask &&
             ["queued", "submitting", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
           ) {
             const pct = matchedTask.status === "downloading" ? ` ${Math.round(matchedTask.progress || 0)}%` : "";
-            primaryBtn = `<span class="badge blue num">正在存 115${pct}</span>`;
+            primaryBtn = `<span class="badge blue num">正在存 ${driveShortLabel()}${pct}</span>`;
           } else if (has115) {
-            primaryBtn = `<button type="button" class="primary btn-sm" data-action="save-115" data-rid="${esc(it.id)}">存 115</button>`;
+            primaryBtn = `<button type="button" class="primary btn-sm" data-action="save-115" data-rid="${esc(it.id)}">存 ${driveShortLabel()}</button>`;
           } else {
-            primaryBtn = `<button type="button" class="primary btn-sm" data-action="open-115-bind">连接 115</button>`;
+            primaryBtn = `<button type="button" class="primary btn-sm" data-action="open-115-bind">连接网盘</button>`;
           }
           secondaryBtn = `<button type="button" class="text-link muted${copyBtnCls}" data-action="copy-magnet" data-rid="${esc(it.id)}" data-orig-label="复制磁力"${magAttr}${copyBtnDisabled}>${copyBtnLabel}</button>`;
         } else {
@@ -2712,10 +2785,10 @@
 
         if (is115Mode && linked) {
           if (linked.status === "completed") {
-            badge = `<span class="badge ok">已入库 115</span>`;
+            badge = `<span class="badge ok">已入库 ${driveShortLabel()}</span>`;
             extraBtn = `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}">重搜</button>`;
           } else if (["queued", "submitting", "submitted", "downloading", "downloaded"].includes(linked.status)) {
-            badge = `<span class="badge blue">正在存 115</span>`;
+            badge = `<span class="badge blue">正在存 ${driveShortLabel()}</span>`;
             extraBtn = "";
           }
         } else if (w.status === "ready_magnet" && w.best_magnet) {
@@ -2765,7 +2838,7 @@
       if (d.demo_mode) {
         bodyHtml = `
           <div class="empty-row">
-            <span>当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定豆瓣「想看」与 115 网盘全自动入库。</span>
+            <span>当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定豆瓣「想看」与 115 / 百度网盘全自动入库。</span>
             <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
           </div>
         `;
@@ -2815,7 +2888,7 @@
           let subInfoHtml = `<span>${esc(t.folder || t.message || "")}</span>`;
 
           if (t.status === "completed") {
-            badge = `<span class="badge ok">已入库 115</span>`;
+            badge = `<span class="badge ok">已入库 ${driveShortLabel()}</span>`;
             actions = `
               <button type="button" class="text-link muted" data-action="focus-on-stage" data-key="task-${esc(t.id)}" data-clean="${esc(cleanMovieTitle(t.title).toLowerCase())}">舞台定位</button>
               <button type="button" class="text-link muted" data-action="task-delete" data-tid="${esc(t.id)}">移除记录</button>
@@ -2859,7 +2932,7 @@
 
       bodyHtml = taskRows
         ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${taskRows}</ul>`
-        : `<div class="empty-row">暂无 115 入库记录，搜到影片点“存 115”后会出现在这里。</div>`;
+        : `<div class="empty-row">暂无 ${driveShortLabel()} 入库记录，搜到影片点“存 ${driveShortLabel()}”后会出现在这里。</div>`;
     }
 
     const headerTitle = is115Mode ? "我的片单与入库" : "我的想看片单";
@@ -2867,7 +2940,7 @@
       ? `
         <div class="segmented compact" role="tablist">
           <button type="button" class="${isWl ? "active" : ""}" data-action="sheet-tab" data-tab="watchlist">豆瓣想看 (${wl.length})</button>
-          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">115 入库 (${tasks.length})</button>
+          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">${driveShortLabel()} 入库 (${tasks.length})</button>
         </div>
       `
       : `<span class="drawer-sub num">${sub ? `共 ${wl.length} 部` : ""}</span>`;
@@ -2976,7 +3049,7 @@
         stopQrPoll();
         state.qr = { done: true, account: res.account, statusText: `已连上 115（${res.account}）` };
         await loadState({ silent: true });
-        state.settingsMode = state.data?.mode || "115";
+        state.settingsMode = "115";
         refreshLiveSurfaces();
         showToast(`已绑定 115（${res.account}）`);
         if (scope === "settings") {
@@ -3108,7 +3181,7 @@
   function renderFolderBrowserHtml() {
     const fb = state.folderBrowser;
     if (!fb) return "";
-    if (fb.loading) return `<div class="folder-picker"><div class="help">正在读取 115 目录...</div></div>`;
+    if (fb.loading) return `<div class="folder-picker"><div class="help">正在读取网盘目录...</div></div>`;
     if (fb.error) return `<div class="folder-picker"><div class="help error">${esc(fb.error)}</div></div>`;
     const up = parentPath(fb.path);
     const items = fb.folders
@@ -3155,21 +3228,24 @@
     if (!d) return;
     const prevDoubanDraft = preserveDrafts ? $("#setup-douban-input")?.value : undefined;
     const doubanVal = prevDoubanDraft !== undefined ? prevDoubanDraft : d.douban ? d.douban.user_id : "";
-    const drive = d.drive;
-    const rootVal = drive?.config?.root || "/Cue影音";
+    const p115 = p115Connection();
+    const baidu = baiduConnection();
+    const rootVal = p115?.config?.root || "/Cue影音";
+    const baiduRootVal = baidu?.config?.root || "/Cue影音";
     const is115 = state.setupMode === "115";
+    const isBaidu = state.setupMode === "baidu";
 
     const driveBlock = is115
-      ? drive
+      ? p115
         ? `
           <div class="connected-bar">
             <div class="connected-title">
               <span class="status-dot ok" aria-hidden="true"></span>
-              <span>已连接 ${esc(drive.config?.account || drive.name)}</span>
+              <span>已连接 ${esc(p115.config?.account || p115.name)}</span>
             </div>
             <div class="row-actions">
               <button type="button" class="text-link" data-action="qr-start" data-scope="setup">重新扫码</button>
-              ${drive.kind === "p115" ? `<button type="button" class="text-link danger" data-action="unbind-115">解绑 115</button>` : ""}
+              <button type="button" class="text-link danger" data-action="unbind-115">解绑 115</button>
             </div>
           </div>
           <div class="stack">
@@ -3190,7 +3266,11 @@
           </div>
           <div id="qr-slot">${state.qrScope === "setup" ? renderQrBlockHtml() : ""}</div>
         `
-      : `
+      : isBaidu
+        ? baidu
+          ? baiduConnectedHtml({ scope: "setup", conn: baidu, rootVal: baiduRootVal })
+          : baiduCookieFormHtml({ scope: "setup", rootVal: baiduRootVal, inputId: "setup-baidu-cookie-input", btnId: "setup-baidu-bind-btn" })
+        : `
           <div class="step-desc">不需要 115 也不需要 NAS。搜片和豆瓣追更都会自动整理好高清磁力链，点一下直接复制或唤起本机下载器。</div>
         `;
 
@@ -3214,17 +3294,18 @@
         <section class="step-block">
           <div class="step-kicker">第 2 步</div>
           <h2 class="step-title">片子找到后放哪里</h2>
-          <p class="step-desc">有 115 网盘走全自动入库；没有网盘就走纯复制磁力模式，界面清爽无多余提示。</p>
+          <p class="step-desc">有 115 或百度网盘走全自动入库；没有网盘就走纯复制磁力模式，界面清爽无多余提示。</p>
           <div class="segmented" role="tablist" aria-label="保存方式">
             <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="setup-mode" data-mode="115">115 网盘全自动</button>
-            <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="setup-mode" data-mode="magnet">纯复制磁力</button>
+            <button type="button" role="tab" aria-selected="${isBaidu}" class="${isBaidu ? "active" : ""}" data-action="setup-mode" data-mode="baidu">百度网盘全自动</button>
+            <button type="button" role="tab" aria-selected="${!is115 && !isBaidu}" class="${!is115 && !isBaidu ? "active" : ""}" data-action="setup-mode" data-mode="magnet">纯复制磁力</button>
           </div>
           <div class="mode-panel">${driveBlock}</div>
         </section>
 
         <div class="setup-footer">
           <button type="button" class="text-link muted" data-action="setup-skip">返回海报舞台 ›</button>
-          <button type="button" class="primary" id="setup-finish-btn" data-action="setup-finish">${is115 ? (drive ? "完成并进入 Cue" : "扫码后点击完成") : "进入 Cue"}</button>
+          <button type="button" class="primary" id="setup-finish-btn" data-action="setup-finish">${is115 ? (p115 ? "完成并进入 Cue" : "扫码后点击完成") : isBaidu ? (baidu ? "完成并进入 Cue" : "连接后点击完成") : "进入 Cue"}</button>
         </div>
         <p class="help" style="margin:14px 4px 0;opacity:0.65;font-size:12px;line-height:1.55;text-align:center;">免责声明：Cue 仅为开源本地媒体库自动化管理工具，不存储或传播任何音视频文件，仅供个人技术学习与管理合法享有版权的内容，请支持正版。</p>
       </div>
@@ -3280,6 +3361,7 @@
       cd2Url: $("#cd2-url", dialogContent)?.value,
       cd2Root: $("#cd2-root", dialogContent)?.value,
       cd2Token: $("#cd2-token", dialogContent)?.value,
+      baiduCookie: $("#settings-baidu-cookie-input", dialogContent)?.value,
     };
   }
 
@@ -3301,6 +3383,7 @@
       ["#cd2-url", snap.cd2Url],
       ["#cd2-root", snap.cd2Root],
       ["#cd2-token", snap.cd2Token],
+      ["#settings-baidu-cookie-input", snap.baiduCookie],
     ];
     for (const [sel, val] of pairs) {
       if (val !== undefined) {
@@ -3445,27 +3528,30 @@ volumes:
       return;
     }
     const sub = d.douban;
-    const drive = d.drive;
+    const p115 = p115Connection();
+    const baidu = baiduConnection();
     const is115 = state.settingsMode === "115";
-    const rootVal = drive?.config?.root || "/Cue影音";
-    const sources = (d.connections || []).filter((c) => c.kind !== "p115" && c.kind !== "cd2");
+    const isBaidu = state.settingsMode === "baidu";
+    const rootVal = p115?.config?.root || "/Cue影音";
+    const baiduRootVal = baidu?.config?.root || "/Cue影音";
+    const sources = (d.connections || []).filter((c) => c.kind !== "p115" && c.kind !== "cd2" && c.kind !== "baidu");
     const cd2s = (d.connections || []).filter((c) => c.kind === "cd2");
     const baselineCount = (d.watchlist || []).filter(
       (w) => w.status === "baseline" || w.status === "needs_review"
     ).length;
 
     const modeSection = is115
-      ? drive
+      ? p115
         ? `
           <div class="mode-panel">
             <div class="connected-bar">
               <div class="connected-title">
                 <span class="status-dot ok" aria-hidden="true"></span>
-                <span>已连接 · ${esc(drive.config?.account || drive.name)}</span>
+                <span>已连接 · ${esc(p115.config?.account || p115.name)}</span>
               </div>
               <div class="row-actions">
                 <button type="button" class="text-link" data-action="qr-start" data-scope="settings">换号重扫</button>
-                ${drive.kind === "p115" ? `<button type="button" class="text-link danger" data-action="unbind-115">退出 / 解绑 115</button>` : ""}
+                <button type="button" class="text-link danger" data-action="unbind-115">退出 / 解绑 115</button>
               </div>
             </div>
             <div class="stack">
@@ -3490,7 +3576,11 @@ volumes:
             <div id="qr-slot">${state.qrScope === "settings" ? renderQrBlockHtml() : ""}</div>
           </div>
         `
-      : `
+      : isBaidu
+        ? baidu
+          ? `<div class="mode-panel">${baiduConnectedHtml({ scope: "settings", conn: baidu, rootVal: baiduRootVal })}</div>`
+          : `<div class="mode-panel">${baiduCookieFormHtml({ scope: "settings", rootVal: baiduRootVal, inputId: "settings-baidu-cookie-input", btnId: "settings-baidu-bind-btn" })}</div>`
+        : `
           <div class="mode-panel">
             <p class="step-desc">纯复制磁力模式：不依赖 115 和 NAS，搜片和豆瓣监测都只提取高清磁力链，一键复制或唤起本机下载器。</p>
             ${
@@ -3585,7 +3675,8 @@ volumes:
           </div>
           <div class="segmented" role="tablist" aria-label="影片去向">
             <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="settings-mode" data-mode="115">115 网盘全自动</button>
-            <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="settings-mode" data-mode="magnet">纯复制磁力</button>
+            <button type="button" role="tab" aria-selected="${isBaidu}" class="${isBaidu ? "active" : ""}" data-action="settings-mode" data-mode="baidu">百度网盘全自动</button>
+            <button type="button" role="tab" aria-selected="${!is115 && !isBaidu}" class="${!is115 && !isBaidu ? "active" : ""}" data-action="settings-mode" data-mode="magnet">纯复制磁力</button>
           </div>
           ${modeSection}
         </section>
@@ -3693,7 +3784,7 @@ volumes:
                 <input id="imp-title" class="input" type="text" placeholder="片名，例如 沙丘 2 2024" required />
                 <input id="imp-magnet" class="input" type="text" placeholder="magnet:?xt=urn:btih:..." required />
                 <div class="btn-row">
-                  <button type="submit" class="ghost btn-sm">${d.mode === "115" && d.has_115 ? "存到 115" : "保存到本地列表"}</button>
+                  <button type="submit" class="ghost btn-sm">${d.mode === "115" && d.has_115 ? `存到${driveShortLabel()}` : "保存到本地列表"}</button>
                 </div>
               </form>
             </div>
@@ -3777,7 +3868,7 @@ volumes:
       state.cachedDiagText = "";
     }
     if (!silent) {
-      state.setupMode = data.has_115 ? "115" : data.mode || "magnet";
+      state.setupMode = uiDriveTab(data);
       // 开箱第 0 秒直达满血 3D Cover Flow 海报舞台，仅当非演示模式且 URL 显式带 #setup 才进向导页
       const wantSetup = !data.demo_mode && window.location.hash === "#setup";
       state.view = wantSetup ? "setup" : "home";
@@ -4006,13 +4097,14 @@ volumes:
       }
     }
     if (state.setupMode === "115") {
-      if (!state.data?.has_115) {
+      const p115 = p115Connection();
+      if (!p115) {
         showToast("请先点上方“扫码绑定 115”，或切到“纯复制磁力”模式");
         if (finishBtn) finishBtn.textContent = origText;
         return;
       }
       const rootInput = ($("#setup-root-input")?.value || "").trim();
-      if (rootInput && rootInput !== state.data?.drive?.config?.root) {
+      if (rootInput && rootInput !== p115.config?.root) {
         try {
           await api("/api/115/folder", { method: "POST", body: { root: rootInput, create: true } });
         } catch (err) {
@@ -4021,7 +4113,25 @@ volumes:
           return;
         }
       }
-      await api("/api/cue/mode", { method: "POST", body: { mode: "115", setup_done: true } });
+      await api("/api/cue/mode", { method: "POST", body: { mode: "115", drive_kind: "p115", setup_done: true } });
+    } else if (state.setupMode === "baidu") {
+      const baidu = baiduConnection();
+      if (!baidu) {
+        showToast("请先粘贴百度网盘 Cookie 并点击“连接百度网盘”，或切到“纯复制磁力”模式");
+        if (finishBtn) finishBtn.textContent = origText;
+        return;
+      }
+      const rootInput = ($("#setup-root-input")?.value || "").trim();
+      if (rootInput && rootInput !== baidu.config?.root) {
+        try {
+          await api("/api/115/folder", { method: "POST", body: { root: rootInput, create: true } });
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "目录保存失败"));
+          if (finishBtn) finishBtn.textContent = origText;
+          return;
+        }
+      }
+      await api("/api/cue/mode", { method: "POST", body: { mode: "115", drive_kind: "baidu", setup_done: true } });
     } else {
       await api("/api/cue/mode", { method: "POST", body: { mode: "magnet", setup_done: true } });
     }
@@ -4205,11 +4315,16 @@ volumes:
           state.qr = null;
           state.folderBrowser = null;
           await loadState({ silent: true });
-          state.settingsMode = state.data?.mode || "magnet";
+          state.settingsMode = uiDriveTab();
+          state.setupMode = uiDriveTab();
           refreshLiveSurfaces();
           if (dialogEl.open) renderSettingsDialog();
           else if (state.view === "setup") renderSetupView({ animate: false });
-          showToast("已解绑 115 网盘，自动切回纯复制磁力模式");
+          showToast(
+            state.data?.mode === "115"
+              ? `已解绑 115 网盘，当前使用${driveFullLabel()}自动入库`
+              : "已解绑 115 网盘，自动切回纯复制磁力模式"
+          );
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
@@ -4267,12 +4382,21 @@ volumes:
           state.qr = null;
           state.folderReqSeq += 1;
           state.folderBrowser = null;
-          state.settingsMode = btn.dataset.mode;
-          if (state.settingsMode === "115" && state.data?.has_115 && state.data?.mode !== "115") {
-            await api("/api/cue/mode", { method: "POST", body: { mode: "115", setup_done: true } });
-            await loadState({ silent: true });
-            refreshLiveSurfaces();
-            showToast("已切换为 115 自动入库模式");
+          state.settingsMode = btn.dataset.mode || "115";
+          if (state.settingsMode === "115" && p115Connection()) {
+            if (state.data?.mode !== "115" || state.data?.drive?.kind !== "p115") {
+              await api("/api/cue/mode", { method: "POST", body: { mode: "115", drive_kind: "p115", setup_done: true } });
+              await loadState({ silent: true });
+              refreshLiveSurfaces();
+              showToast("已切换为 115 自动入库模式");
+            }
+          } else if (state.settingsMode === "baidu" && baiduConnection()) {
+            if (state.data?.mode !== "115" || state.data?.drive?.kind !== "baidu") {
+              await api("/api/cue/mode", { method: "POST", body: { mode: "115", drive_kind: "baidu", setup_done: true } });
+              await loadState({ silent: true });
+              refreshLiveSurfaces();
+              showToast("已切换为百度网盘自动入库模式");
+            }
           } else if (state.settingsMode === "magnet" && state.data?.mode !== "magnet") {
             await api("/api/cue/mode", { method: "POST", body: { mode: "magnet", setup_done: true } });
             await loadState({ silent: true });
@@ -4280,6 +4404,53 @@ volumes:
             showToast("已切换为纯复制磁力模式");
           }
           if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "baidu-bind") {
+        if (btn.disabled) return;
+        const scope = btn.dataset.scope || "settings";
+        const inputId = scope === "setup" ? "#setup-baidu-cookie-input" : "#settings-baidu-cookie-input";
+        const cookie = ($(inputId)?.value || "").trim();
+        const root = ($("#settings-root-input")?.value || $("#setup-root-input")?.value || "").trim() || "/Cue影音";
+        if (!cookie) {
+          showToast("请粘贴百度网盘 Cookie（至少包含 BDUSS，推荐同时包含 STOKEN）");
+          return;
+        }
+        btn.disabled = true;
+        const oldLabel = btn.textContent;
+        btn.textContent = "连接中…";
+        try {
+          const res = await api("/api/baidu/bind", { method: "POST", body: { cookie, root } });
+          await loadState({ silent: true });
+          state.settingsMode = "baidu";
+          state.setupMode = "baidu";
+          refreshLiveSurfaces();
+          const remain = res?.space_remain ? ` · 剩余 ${res.space_remain}` : "";
+          showToast(`已连接百度网盘（${res?.account || ""}）${remain}`);
+          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+          else if (state.view === "setup") renderSetupView({ animate: false });
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "连接百度网盘失败"));
+        } finally {
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = oldLabel;
+          }
+        }
+      } else if (action === "unbind-baidu") {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await api("/api/cue/baidu", { method: "DELETE" });
+          state.folderBrowser = null;
+          await loadState({ silent: true });
+          state.settingsMode = uiDriveTab();
+          state.setupMode = "baidu";
+          refreshLiveSurfaces();
+          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog();
+          else if (state.view === "setup") renderSetupView({ animate: false });
+          showToast("已解绑百度网盘");
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
@@ -4325,7 +4496,7 @@ volumes:
         closeDrawer({ keepHistory: hadDrawer });
         openSettingsDialog();
         if (!state.data?.demo_mode) {
-          state.settingsMode = "115";
+          state.settingsMode = uiDriveTab();
           renderSettingsDialog();
         }
       } else if (action === "reopen-setup") {
@@ -4338,7 +4509,7 @@ volumes:
         setTimeout(() => {
           contentEl.classList.remove("view-fading");
           state.view = "setup";
-          state.setupMode = state.data?.has_115 ? "115" : state.data?.mode || "115";
+          state.setupMode = uiDriveTab();
           renderSetupView({ animate: true });
         }, 200);
       } else if (action === "copy-lan-url") {
@@ -4399,18 +4570,18 @@ volumes:
           if (btn.isConnected) {
             const badgeEl = document.createElement("span");
             badgeEl.className = "badge blue num";
-            badgeEl.textContent = "正在存 115";
+            badgeEl.textContent = `正在存 ${driveShortLabel()}`;
             btn.replaceWith(badgeEl);
           }
           await loadState({ silent: true });
           refreshLiveSurfaces();
-          showToast("已提交到 115 离线下载");
+          showToast(`已提交到${driveFullLabel()}离线下载`);
         } catch (err) {
           if (btn.isConnected) {
             btn.disabled = false;
             btn.textContent = oldText;
           }
-          showToast(sanitizeUserErrorMessage(err, "提交 115 失败"));
+          showToast(sanitizeUserErrorMessage(err, "提交离线任务失败"));
         }
       } else if (action === "copy-magnet") {
         const rid = btn.dataset.rid;
@@ -4825,7 +4996,7 @@ volumes:
           await api("/api/tasks", { method: "POST", body: { resource_id: item.id } });
           await loadState({ silent: true });
           refreshLiveSurfaces();
-          showToast("已提交到 115 离线下载");
+          showToast(`已提交到${driveFullLabel()}离线下载`);
         } else {
           showToast("已保存到本地索引，搜片时可直接找到");
         }
@@ -5014,7 +5185,7 @@ volumes:
       if (state.drawerMode) closeDrawer();
       state.view = nextView;
       if (nextView === "setup") {
-        state.setupMode = d.has_115 ? "115" : d.mode || "magnet";
+        state.setupMode = uiDriveTab(d);
         renderSetupView({ animate: true });
       } else {
         renderHomeView({ animate: true, choreo: "intro" });

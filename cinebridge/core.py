@@ -622,7 +622,7 @@ class Store:
 
         cid = obj.get("id") or uuid.uuid4().hex
         kind = obj["kind"]
-        if kind not in ("alist", "json", "cd2", "gateway", "p115"):
+        if kind not in ("alist", "json", "cd2", "gateway", "p115", "baidu"):
             raise ValueError("未知连接类型")
         with self.write_db() as db:
             config = dict(obj.get("config", {}))
@@ -630,7 +630,7 @@ class Store:
                 old_row = db.execute("SELECT * FROM connections WHERE id=?", (cid,)).fetchone()
                 old = self._decode_connection(old_row, private=True) if old_row else None
                 if old and not old.get("broken") and old["kind"] == kind:
-                    if kind == "p115":
+                    if kind in ("p115", "baidu"):
                         for field in ("cookie", "account", "uid"):
                             if not config.get(field):
                                 config[field] = old["config"].get(field, "")
@@ -641,6 +641,14 @@ class Store:
             if kind == "p115":
                 if not config.get("cookie"):
                     raise ValueError("请先用 115 App 扫码登录")
+                config["root"] = normalize_cloud_path(config.get("root"), default="/Cue影音")
+            elif kind == "baidu":
+                from .baidu import cookie_has_bduss, normalize_cookie
+
+                raw_cookie = normalize_cookie(config.get("cookie") or "")
+                if not cookie_has_bduss(raw_cookie):
+                    raise ValueError("百度网盘 Cookie 缺少 BDUSS，请重新获取完整 Cookie")
+                config["cookie"] = raw_cookie
                 config["root"] = normalize_cloud_path(config.get("root"), default="/Cue影音")
             else:
                 url = urlsplit(config.get("url", ""))
@@ -766,10 +774,15 @@ class Store:
             )
 
     def unbind_p115(self):
+        return self.unbind_drive("p115")
+
+    def unbind_drive(self, kind: str):
+        """Remove all drive connections of ``kind`` and release their tasks/subscriptions."""
+        label = {"p115": "115", "baidu": "百度网盘"}.get(kind, kind)
         now = time.time()
         with self.write_db() as db:
             p115_ids = [
-                r[0] for r in db.execute("SELECT id FROM connections WHERE kind='p115'").fetchall()
+                r[0] for r in db.execute("SELECT id FROM connections WHERE kind=?", (kind,)).fetchall()
             ]
             for cid in p115_ids:
                 active_tids = [
@@ -785,13 +798,13 @@ class Store:
                         (tid,),
                     )
                 db.execute(
-                    "UPDATE tasks SET status='cancelled',message='已解绑 115 连接',updated=? "
+                    "UPDATE tasks SET status='cancelled',message=?,updated=? "
                     "WHERE downloader_id=? AND status NOT IN ('completed','cancelled')",
-                    (now, cid),
+                    (f"已解绑 {label} 连接", now, cid),
                 )
                 db.execute("DELETE FROM connections WHERE id=?", (cid,))
             fallback_row = db.execute(
-                "SELECT id FROM connections WHERE kind IN ('p115','cd2') AND enabled=1 ORDER BY rowid LIMIT 1"
+                "SELECT id FROM connections WHERE kind IN ('p115','baidu','cd2') AND enabled=1 ORDER BY rowid LIMIT 1"
             ).fetchone()
             fallback_drive_id = fallback_row[0] if fallback_row else ""
             for (raw_sub,) in db.execute("SELECT data FROM subscriptions ORDER BY rowid").fetchall():
