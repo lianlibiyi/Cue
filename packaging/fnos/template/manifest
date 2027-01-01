@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 2.2.1-1 修复百度网盘模式下的重试与任务状态文案；搜索资源时新增 BDMV 蓝光文件夹/蓝光原盘不适用百度网盘离线的提示；包含 2.2.0 的豆瓣「看过」归档与 AI 每周荐片功能。
+changelog                  = 2.2.2-1 修复远端完成但无媒体文件时任务在“正在验证”和“待核对”之间循环的问题；百度安全验证（需要验证码）改为明确失败提示；保留 2.2.1 的文案修复与 BDMV 离线提示。
