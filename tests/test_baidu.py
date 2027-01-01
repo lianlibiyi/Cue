@@ -407,3 +407,34 @@ def test_engine_submits_and_completes_baidu_task(tmp_path):
     engine.tick()
     t4 = store.task(task3["id"])
     assert "登录已失效" in t4["message"]
+
+
+def test_baidu_submit_vcode_403_reports_security_verification():
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/gettemplatevariable":
+            return httpx.Response(200, json={"errno": 0, "result": {"bdstoken": "tok-xyz"}})
+        if path == "/api/list":
+            return httpx.Response(
+                200,
+                json={"errno": 0, "list": [{"server_filename": "Cue影音", "isdir": 1, "size": 0}]},
+            )
+        if path == "/rest/2.0/services/cloud_dl":
+            return httpx.Response(
+                403,
+                json={
+                    "error_code": -19,
+                    "error_msg": "vcode is needed",
+                    "show_msg": "需要验证码",
+                    "vcode": "abc",
+                    "img": "https://pan.baidu.com/genimage?abc",
+                },
+            )
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), headers={"Cookie": COOKIE})
+    p = BaiduPan({"cookie": COOKIE, "root": "/Cue影音"}, http=client)
+    with pytest.raises(ValueError, match="需要验证码"):
+        p.submit(SAMPLE_MAGNET, "/Cue影音")
+    with pytest.raises(ValueError, match="115 网盘"):
+        p.submit(SAMPLE_MAGNET, "/Cue影音")

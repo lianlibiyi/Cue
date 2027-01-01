@@ -50,6 +50,7 @@ class Engine:
     WATCHED_SEARCH_BATCH = 12
     AI_WEEKLY_INTERVAL = 7 * 24 * 3600
     AI_RETRY_INTERVAL = 6 * 3600
+    VERIFY_MAX_TRIES = 4
 
     def __init__(self, store, downloader_factory=None, default_gateway: str = ""):
         self.store = store
@@ -304,6 +305,10 @@ class Engine:
                 if task["status"] not in ("submitted", "downloading", "downloaded", "needs_review"):
                     self._verify_retries.pop(task["id"], None)
                     continue
+                if task["status"] == "needs_review" and "未检出媒体文件" in str(task.get("message") or ""):
+                    # 已完成但目录无媒体文件：保持待核对终态，等待用户确认重试/移除，避免在“正在验证”与“待核对”之间循环。
+                    self._verify_retries.pop(task["id"], None)
+                    continue
                 try:
                     did = task["downloader_id"]
                     remote_entry = remotes_cache.get(did)
@@ -345,7 +350,7 @@ class Engine:
                                 self.store.event("任务完成，媒体文件已验证")
                         else:
                             tries = self._verify_retries.get(task["id"], 0) + 1
-                            if tries >= 20:
+                            if tries >= self.VERIFY_MAX_TRIES:
                                 self._verify_retries.pop(task["id"], None)
                                 self._safe_update_polled_task(
                                     task["id"],

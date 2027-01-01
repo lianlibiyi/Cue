@@ -515,6 +515,10 @@ body.has-dialog .dock-wrap {
   background: var(--blue-bright);
 }
 
+.cf-inline-dot.warn {
+  background: var(--warn);
+}
+
 /* 侧翼景深压暗层（零 filter 开销） */
 .cf-shade {
   position: absolute;

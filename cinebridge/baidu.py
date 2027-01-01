@@ -196,6 +196,10 @@ class BaiduPan:
         if code == 0:
             return
         msg = self._remote_msg(obj)
+        if code == -19 or "验证码" in msg or "vcode" in msg.lower():
+            raise ValueError(
+                "百度网盘触发安全验证（需要验证码），请先在百度网盘 App/网页完成验证或稍后再试，也可改用 115 网盘入库"
+            )
         if code in _BAIDU_AUTH_ERRNOS or "重新登录" in msg:
             raise BaiduAuthError("百度网盘登录已失效，请重新获取 Cookie 绑定")
         if not_found and code in _BAIDU_NOT_FOUND_ERRNOS:
@@ -362,6 +366,22 @@ class BaiduPan:
                 "t": str(int(time.time())),
             },
         )
+        if r.status_code >= 400:
+            try:
+                err_obj = r.json()
+            except Exception:
+                err_obj = {}
+            if isinstance(err_obj, dict) and err_obj:
+                err_code = self._errno(err_obj)
+                err_msg = self._remote_msg(err_obj)
+                if err_code == -19 or "验证码" in err_msg or "vcode" in err_msg.lower():
+                    raise ValueError(
+                        "百度网盘触发安全验证（需要验证码），请先在百度网盘 App/网页完成验证或稍后再试，也可改用 115 网盘入库"
+                    )
+                if err_code in _BAIDU_AUTH_ERRNOS or "重新登录" in err_msg:
+                    raise BaiduAuthError("百度网盘登录已失效，请重新获取 Cookie 绑定")
+                raise ValueError(f"百度网盘提交离线任务被拒绝（HTTP {r.status_code}）：{err_msg or f'错误码 {err_code}'}")
+            raise ValueError(f"百度网盘提交离线任务被拒绝（HTTP {r.status_code}），请稍后再试或检查账号登录状态")
         r.raise_for_status()
         obj = self._parse_json(r, "提交百度网盘离线任务")
         code = self._errno(obj)

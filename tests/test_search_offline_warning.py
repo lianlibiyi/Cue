@@ -53,3 +53,10 @@ console.log(JSON.stringify(out));
     assert out["remux"]["raw"] is False
     assert out["blade"]["raw"] is False
     assert "BDMV 蓝光文件夹 / 蓝光原盘镜像资源不适用百度网盘离线" in src
+
+
+def test_needs_review_task_is_shown_as_review_not_in_progress():
+    src = _app_js()
+    assert 'matchedTask.status === "needs_review"' in src
+    assert 'primaryBtn = `<span class="badge warn">入库待核对</span>`' in src
+    assert 'statusTone = "warn";\n        metaText = `${f.year} · 入库待核对`;' in src

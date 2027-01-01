@@ -125,3 +125,21 @@ def test_visible_baseline_never_auto_downloads_old_items_that_reappear(tmp_path)
         "5": "waiting",
     }
     assert "公开可见" in s.subscription(sub["id"])["message"]
+
+
+def test_finished_task_without_media_settles_in_needs_review(tmp_path):
+    remote = Remote()
+    remote.state = "finished"
+    s, e, t = setup(tmp_path, remote)
+    e.tick()  # submit queued task
+    for _ in range(25):
+        e.tick()
+    task = s.task(t["id"])
+    assert task["status"] == "needs_review"
+    assert "未检出媒体文件" in task["message"]
+    msg = task["message"]
+    for _ in range(5):
+        e.tick()
+    task = s.task(t["id"])
+    assert task["status"] == "needs_review"
+    assert task["message"] == msg

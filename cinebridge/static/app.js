@@ -1474,6 +1474,9 @@
       ) {
         statusTone = "blue";
         metaText = `${f.year} · 正在存 ${driveShortLabel()}`;
+      } else if (is115Mode && matchedTask?.status === "needs_review") {
+        statusTone = "warn";
+        metaText = `${f.year} · 入库待核对`;
       }
       return {
         key: f.key,
@@ -1539,7 +1542,7 @@
           statusTone = "";
           statusMeta = "入库失败";
         } else if (t.status === "needs_review") {
-          statusTone = "";
+          statusTone = "warn";
           statusMeta = "入库待核对";
         }
 
@@ -1769,7 +1772,9 @@
         ? `<span class="cf-inline-dot" aria-hidden="true"></span>`
         : item.statusTone === "blue"
           ? `<span class="cf-inline-dot blue" aria-hidden="true"></span>`
-          : "";
+          : item.statusTone === "warn"
+            ? `<span class="cf-inline-dot warn" aria-hidden="true"></span>`
+            : "";
 
     el.innerHTML = `
       <img class="cf-poster" src="${esc(item.poster)}" alt="${esc(item.title)}" decoding="async" />
@@ -1824,7 +1829,9 @@
         ? `<span class="cf-inline-dot" aria-hidden="true"></span>`
         : item.statusTone === "blue"
           ? `<span class="cf-inline-dot blue" aria-hidden="true"></span>`
-          : "";
+          : item.statusTone === "warn"
+            ? `<span class="cf-inline-dot warn" aria-hidden="true"></span>`
+            : "";
     entry.metaEl.innerHTML = `${dotHtml}<span class="cf-meta-span">${esc(item.metaText)}</span>`;
   }
 
@@ -2707,6 +2714,8 @@
         if (mode === "115") {
           if (matchedTask && matchedTask.status === "completed") {
             primaryBtn = `<span class="badge ok">已入库 ${driveShortLabel()}</span>`;
+          } else if (matchedTask && matchedTask.status === "needs_review") {
+            primaryBtn = `<span class="badge warn">入库待核对</span>`;
           } else if (
             matchedTask &&
             ["queued", "submitting", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
