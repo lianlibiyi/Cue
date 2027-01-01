@@ -22,7 +22,7 @@ MIRROR_BASE="${MIRROR_BASE%/}"
 MIRROR_HOST="${MIRROR_BASE#https://}"
 MIRROR_HOST="${MIRROR_HOST#http://}"
 MIRROR_HOST="${MIRROR_HOST%/}"
-TARGET_VERSION="2.1.0"
+TARGET_VERSION="2.2.0"
 url="http://127.0.0.1:${PORT}"
 
 local_health_body() {
@@ -121,7 +121,7 @@ sync_source_tree() {
 
 fetch_latest_source() {
   local dest="$1"
-  local repo="${2:-Mukicheung/Cue}"
+  local repo="${2:-lianlibiyi/Cue}"
   local tmp_dir
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/cue-src.XXXXXX")"
   local tmp_tgz="$tmp_dir/pkg.tar.gz"
@@ -213,7 +213,7 @@ if [[ -f ./compose.yaml && -f ./pyproject.toml ]] && grep -q 'name = "cinebridge
     fetch_latest_source "$install_dir" || echo "提示：在线拉取更新未成功，将继续使用当前本地代码启动。"
   fi
 else
-  CUE_REPO="${CUE_REPO:-Mukicheung/Cue}"
+  CUE_REPO="${CUE_REPO:-lianlibiyi/Cue}"
   [[ "$CUE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo '无效仓库名称' >&2; exit 1; }
   install_dir="${CUE_INSTALL_DIR:-$HOME/cue}"
   if [[ -f "$install_dir/pyproject.toml" && "$FORCE_UPDATE" != "1" ]] && ! grep -q "version = \"${TARGET_VERSION}\"" "$install_dir/pyproject.toml"; then

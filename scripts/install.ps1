@@ -136,7 +136,7 @@ if ((-not [int]::TryParse($RawPort, [ref]$PortNum)) -or ($PortNum -lt 1) -or ($P
 }
 $Port = "$PortNum"
 $MirrorBase = if ($env:CUE_MIRROR_BASE) { $env:CUE_MIRROR_BASE.TrimEnd("/") } else { "https://cue.mukicheung.com" }
-$TargetVersion = "2.1.0"
+$TargetVersion = "2.2.0"
 $Url = "http://127.0.0.1:$Port"
 
 if ((-not $ForceUpdate) -and (Test-CueHealth $Url) -and (-not (Test-CueVersionCurrent $Url $TargetVersion))) {
@@ -169,7 +169,7 @@ function Fetch-CueSource([string]$DestDir) {
     New-Item -ItemType Directory -Force -Path $TmpExtract | Out-Null
     try {
         $Downloaded = $false
-        foreach ($Src in @("$MirrorBase/cue-latest.tar.gz", "https://codeload.github.com/Mukicheung/Cue/tar.gz/refs/heads/main")) {
+        foreach ($Src in @("$MirrorBase/cue-latest.tar.gz", "https://codeload.github.com/lianlibiyi/Cue/tar.gz/refs/heads/main")) {
             try {
                 Invoke-WebRequest -Uri $Src -OutFile $PkgPath -UseBasicParsing -TimeoutSec 45
                 if ((Test-Path -LiteralPath $PkgPath) -and ((Get-Item -LiteralPath $PkgPath).Length -gt 10000)) {

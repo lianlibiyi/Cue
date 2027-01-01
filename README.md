@@ -2,8 +2,8 @@
 
 **想看电影？Cue 一下就好 —— 在豆瓣点一下「想看」，或按一下 iPhone 侧键，自动把 4K UHD / 杜比视界蓝光原盘收进你的私人影院海报墙。**
 
-[![Release](https://img.shields.io/github/v/release/Mukicheung/Cue?style=flat-square&label=Release&color=c27c38)](https://github.com/Mukicheung/Cue/releases/latest)
-[![Docker](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square)](https://github.com/Mukicheung/Cue/pkgs/container/cue)
+[![Release](https://img.shields.io/github/v/release/Mukicheung/Cue?style=flat-square&label=Release&color=c27c38)](https://github.com/lianlibiyi/Cue/releases/latest)
+[![Docker](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square)](https://github.com/lianlibiyi/Cue)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20NAS-4a4a4a?style=flat-square)](#两分钟部署启动)
 [![License](https://img.shields.io/github/license/Mukicheung/Cue?style=flat-square&color=3a3a3a)](./LICENSE)
 
@@ -74,7 +74,7 @@ flowchart LR
 无需打开终端、无需安装 Docker 或 Python，下载 `.dmg` 拖入 `Applications` 双击即可常驻右上角菜单栏并自动打开主界面：
 
 - **国内高速直下（免代理）**：[**下载 Cue-Mac.dmg**](https://cue.mukicheung.com/Cue-Mac.dmg)
-- **GitHub 官方源**：[前往 Releases 下载 `Cue-Mac-v2.1.0.dmg`](https://github.com/Mukicheung/Cue/releases/latest)
+- **GitHub 官方源**：[前往 Releases 下载 `Cue-Mac-v2.2.0.dmg`](https://github.com/lianlibiyi/Cue/releases/latest)
 
 <details>
 <summary>偏好命令行或运行在 Linux 服务器？展开查看一行命令部署</summary>
@@ -84,7 +84,7 @@ flowchart LR
 curl -fsSL https://cue.mukicheung.com/install.sh | bash
 
 # GitHub 官方源
-curl -fsSL https://raw.githubusercontent.com/Mukicheung/Cue/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/lianlibiyi/Cue/main/scripts/install.sh | bash
 ```
 
 </details>
@@ -94,7 +94,7 @@ curl -fsSL https://raw.githubusercontent.com/Mukicheung/Cue/main/scripts/install
 无需配环境、无黑色命令行窗口，下载解压后双击 `Cue.exe` 即可常驻右下角系统托盘并自动唤起网页（支持开机静默自启）：
 
 - **国内高速直下（免代理）**：[**下载 Cue-Windows.zip**](https://cue.mukicheung.com/Cue-Windows.zip)
-- **GitHub 官方源**：[前往 Releases 下载 `Cue-Windows-x64-v2.1.0.zip`](https://github.com/Mukicheung/Cue/releases/latest)
+- **GitHub 官方源**：[前往 Releases 下载 `Cue-Windows-x64-v2.2.0.zip`](https://github.com/lianlibiyi/Cue/releases/latest)
 
 <details>
 <summary>偏好 PowerShell 一行命令安装或升级？展开查看</summary>
@@ -110,7 +110,7 @@ irm https://cue.mukicheung.com/install.ps1 | iex
 飞牛用户无需折腾 Docker 网络，下载 `.fpk` 套件包后，打开飞牛桌面「**应用中心 → 左下角手动安装**」上传即可离线秒装，安装完成后飞牛桌面直接生成 **Cue** 快捷图标：
 
 - **国内高速直下（免代理）**：[**下载 Cue-fnOS.fpk**](https://cue.mukicheung.com/Cue-fnOS.fpk)
-- **GitHub 官方源**：[前往 Releases 下载 `Cue-fnOS-x86_64-v2.1.0.fpk`](https://github.com/Mukicheung/Cue/releases/latest)
+- **GitHub 官方源**：[前往 Releases 下载 `Cue-fnOS-x86_64-v2.2.0.fpk`](https://github.com/lianlibiyi/Cue/releases/latest)
 
 ### 4. 极空间（ZOS）· 绿联 NAS（UGOS Pro）· 飞牛 Docker Compose 部署
 
@@ -183,7 +183,7 @@ Cue 负责把电影自动塞进你 115 网盘的指定文件夹（默认 `/Cue�
 刷短视频、看影评文章或聊天截图看到感兴趣的电影画面时，无需切出去打字搜片：
 
 1. 在同一 Wi-Fi 下用 iPhone Safari 打开 `http://你的设备局域网IP:8766`；
-2. 点击右上角「**设置 → 下载 iPhone 识屏快捷指令**」（或从 [Releases](https://github.com/Mukicheung/Cue/releases/latest) 获取 `Cue.shortcut`）；
+2. 点击右上角「**设置 → 下载 iPhone 识屏快捷指令**」（或从 [Releases](https://github.com/lianlibiyi/Cue/releases/latest) 获取 `Cue.shortcut`）；
 3. 将该快捷指令绑定到 **iPhone 操作按钮（Action Button）** 或「设置 → 辅助功能 → 触控 → **轻点背面两下**」。
 
 此后看到任意电影画面按一下侧键，自动截屏识片并推回你的 Cue 队列收好 4K 资源。
