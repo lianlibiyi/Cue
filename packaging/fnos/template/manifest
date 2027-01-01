@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 2.2.0-1 飞牛 fnOS 原生离线安装包，新增豆瓣「看过」高分片归档与 AI 每周荐片待审队列，支持 115/百度网盘入库与 iPhone 侧键识屏。
+changelog                  = 2.2.1-1 修复百度网盘模式下的重试与任务状态文案；搜索资源时新增 BDMV 蓝光文件夹/蓝光原盘不适用百度网盘离线的提示；包含 2.2.0 的豆瓣「看过」归档与 AI 每周荐片功能。
