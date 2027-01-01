@@ -469,6 +469,17 @@ class Store:
                 CREATE INDEX IF NOT EXISTS idx_resources_created ON resources(created);
                 CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created DESC);
                 CREATE INDEX IF NOT EXISTS idx_watchlist_subject ON watchlist(subject_id);
+                CREATE TABLE IF NOT EXISTS watched_archive(id TEXT PRIMARY KEY, subject_id TEXT NOT NULL UNIQUE,
+                  title TEXT NOT NULL, year INTEGER, rating INTEGER, cover TEXT NOT NULL DEFAULT '',
+                  status TEXT NOT NULL DEFAULT 'waiting', task_id TEXT,
+                  last_search REAL NOT NULL DEFAULT 0, best_magnet TEXT NOT NULL DEFAULT '',
+                  best_name TEXT NOT NULL DEFAULT '', best_resolution INTEGER NOT NULL DEFAULT 0,
+                  added REAL NOT NULL, searched_at REAL NOT NULL DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS idx_watched_status ON watched_archive(status);
+                CREATE TABLE IF NOT EXISTS ai_recommendations(id TEXT PRIMARY KEY, title TEXT NOT NULL UNIQUE,
+                  year INTEGER, reason TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+                  task_id TEXT, batch TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
+                  decided REAL NOT NULL DEFAULT 0);
                 """)
                 columns = {r[1] for r in db.execute("PRAGMA table_info(watchlist)")}
                 if "cover" not in columns:
@@ -549,6 +560,187 @@ class Store:
     def all_settings(self):
         with self.db() as db:
             return {r[0]: r[1] for r in db.execute("SELECT key,value FROM settings")}
+
+    # ---------- 豆瓣「看过」高分归档 ----------
+
+    def ingest_watched(self, items, now=None):
+        """Insert/refresh archived watched movies; keep task status and search history."""
+        now = time.time() if now is None else float(now)
+        inserted = 0
+        seen: set[str] = set()
+        with self.write_db() as db:
+            for item in items or []:
+                sid = str(item.get("subject_id") or "").strip()
+                title = str(item.get("title") or "").strip()
+                if not sid or not title or sid in seen:
+                    continue
+                seen.add(sid)
+                year = item.get("year")
+                try:
+                    year = int(year) if year not in (None, "") else None
+                except (TypeError, ValueError):
+                    year = None
+                rating = item.get("rating")
+                try:
+                    rating = int(rating) if rating not in (None, "") else None
+                except (TypeError, ValueError):
+                    rating = None
+                cover = str(item.get("cover") or "").strip()[:2000]
+                exists = db.execute("SELECT 1 FROM watched_archive WHERE subject_id=?", (sid,)).fetchone()
+                if exists:
+                    db.execute(
+                        "UPDATE watched_archive SET title=?, year=?, rating=?, "
+                        "cover=CASE WHEN ?!='' THEN ? ELSE cover END WHERE subject_id=?",
+                        (title[:300], year, rating, cover, cover, sid),
+                    )
+                else:
+                    db.execute(
+                        "INSERT INTO watched_archive(id,subject_id,title,year,rating,cover,status,"
+                        "task_id,last_search,best_magnet,best_name,best_resolution,added,searched_at) "
+                        "VALUES (?,?,?,?,?,?,'waiting',NULL,0,'','',0,?,0)",
+                        (uuid.uuid4().hex, sid, title[:300], year, rating, cover, now),
+                    )
+                    inserted += 1
+        return {"inserted": inserted, "total": len(seen)}
+
+    def watched_archive(self):
+        with self.db() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM watched_archive ORDER BY added DESC, rowid DESC")]
+
+    def watched_archive_item(self, wid):
+        with self.db() as db:
+            row = db.execute("SELECT * FROM watched_archive WHERE id=?", (wid,)).fetchone()
+            return dict(row) if row else None
+
+    def watched_by_subject(self, subject_id):
+        with self.db() as db:
+            row = db.execute("SELECT * FROM watched_archive WHERE subject_id=?", (str(subject_id),)).fetchone()
+            return dict(row) if row else None
+
+    def update_watched(self, wid, **fields):
+        allowed = {
+            "status",
+            "task_id",
+            "last_search",
+            "best_magnet",
+            "best_name",
+            "best_resolution",
+            "searched_at",
+            "rating",
+            "year",
+            "cover",
+            "title",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return self.watched_archive_item(wid)
+        with self.write_db() as db:
+            if not db.execute("SELECT 1 FROM watched_archive WHERE id=?", (wid,)).fetchone():
+                return None
+            assigns = ", ".join(f"{k}=?" for k in updates)
+            db.execute(f"UPDATE watched_archive SET {assigns} WHERE id=?", (*updates.values(), wid))
+            row = db.execute("SELECT * FROM watched_archive WHERE id=?", (wid,)).fetchone()
+        return dict(row) if row else None
+
+    # ---------- 大模型配置（加密存储）与 AI 荐片队列 ----------
+
+    def get_ai_config(self, private: bool = False):
+        cfg = {"base_url": "", "model": "", "api_key": "", "enabled": False}
+        raw = self.get_setting("ai_config", "")
+        broken = False
+        if raw:
+            try:
+                parsed = json.loads(self.cipher.decrypt(raw.encode()).decode())
+                if not isinstance(parsed, dict):
+                    raise ValueError("invalid ai config")
+                cfg["base_url"] = str(parsed.get("base_url") or "")
+                cfg["model"] = str(parsed.get("model") or "")
+                cfg["api_key"] = str(parsed.get("api_key") or "")
+                cfg["enabled"] = bool(parsed.get("enabled", False))
+            except (InvalidToken, ValueError, TypeError):
+                broken = True
+        if private:
+            out = dict(cfg)
+            if broken:
+                out["broken"] = True
+            return out
+        out = {
+            "base_url": cfg["base_url"],
+            "model": cfg["model"],
+            "enabled": cfg["enabled"],
+            "has_key": bool(cfg["api_key"]),
+            "broken": broken,
+        }
+        return out
+
+    def save_ai_config(self, cfg: dict):
+        from .ai import normalize_ai_config
+
+        merged = normalize_ai_config(cfg, existing=self.get_ai_config(private=True))
+        token = self.cipher.encrypt(json.dumps(merged).encode()).decode()
+        self.set_setting("ai_config", token)
+        return self.get_ai_config(private=False)
+
+    def ai_meta(self):
+        out = {"last_run": 0.0, "last_attempt": 0.0, "message": ""}
+        for key in ("last_run", "last_attempt"):
+            raw = self.get_setting(f"ai_{key}", "")
+            if raw:
+                try:
+                    out[key] = float(raw)
+                except (TypeError, ValueError):
+                    out[key] = 0.0
+        out["message"] = self.get_setting("ai_message", "")
+        return out
+
+    def set_ai_meta(self, **fields):
+        allowed = {"last_run", "last_attempt", "message"}
+        for key, value in fields.items():
+            if key in allowed and value is not None:
+                self.set_setting(f"ai_{key}", str(value))
+
+    def save_ai_recommendations(self, recommendations, batch: str = "", now=None):
+        now = time.time() if now is None else float(now)
+        inserted: list[dict] = []
+        with self.write_db() as db:
+            existing = {r[0].lower() for r in db.execute("SELECT title FROM ai_recommendations")}
+            for rec in recommendations or []:
+                title = str(rec.get("title") or "").strip()
+                if not title or title.lower() in existing:
+                    continue
+                rid = uuid.uuid4().hex
+                year = rec.get("year")
+                reason = str(rec.get("reason") or "")[:300]
+                db.execute(
+                    "INSERT INTO ai_recommendations(id,title,year,reason,status,task_id,batch,created,decided) "
+                    "VALUES (?,?,?,?,'pending',NULL,?,?,0)",
+                    (rid, title[:120], year, reason, str(batch or "")[:40], now),
+                )
+                existing.add(title.lower())
+                inserted.append({"id": rid, "title": title[:120], "year": year, "reason": reason})
+        return inserted
+
+    def ai_recommendations(self):
+        with self.db() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM ai_recommendations ORDER BY created DESC, rowid DESC")]
+
+    def ai_recommendation(self, rid):
+        with self.db() as db:
+            row = db.execute("SELECT * FROM ai_recommendations WHERE id=?", (rid,)).fetchone()
+            return dict(row) if row else None
+
+    def update_ai_recommendation(self, rid, **fields):
+        allowed = {"status", "task_id", "decided"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return self.ai_recommendation(rid)
+        with self.write_db() as db:
+            if not db.execute("SELECT 1 FROM ai_recommendations WHERE id=?", (rid,)).fetchone():
+                return None
+            assigns = ", ".join(f"{k}=?" for k in updates)
+            db.execute(f"UPDATE ai_recommendations SET {assigns} WHERE id=?", (*updates.values(), rid))
+            row = db.execute("SELECT * FROM ai_recommendations WHERE id=?", (rid,)).fetchone()
+        return dict(row) if row else None
 
     def has_remote_password(self) -> bool:
         return bool(self.get_setting("remote_password_hash", ""))
@@ -1073,6 +1265,11 @@ class Store:
                 "SELECT cover FROM watchlist WHERE subject_id=? AND cover!='' ORDER BY rowid DESC LIMIT 1",
                 (subject_id,),
             ).fetchone()
+            if not row:
+                row = db.execute(
+                    "SELECT cover FROM watched_archive WHERE subject_id=? AND cover!='' LIMIT 1",
+                    (subject_id,),
+                ).fetchone()
         return row[0] if row else ""
 
     def watchlist(self):

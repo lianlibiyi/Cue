@@ -334,6 +334,7 @@
     lastFingerprint: "",
     toastTimer: null,
     pollTimer: null,
+    aiPollTimer: null,
     paletteCache: new Map(),
     fallbackPosterCache: new Map(),
     prefetchedPosters: new Set(),
@@ -1390,7 +1391,14 @@
       .join("|");
     const srcs = (data.sources || []).map((s) => `${s.id}:${s.enabled}`).join(",");
     const remoteFlag = `${Boolean(data.remote_password_enabled)}:${Boolean(data.is_external_request)}:${data.lan_url || ""}`;
-    return `${data.mode}|${data.has_source}|${data.setup_done}|${remoteFlag}|${drive}|${douban}|${srcs}|${tasks}|${wl}`;
+    const watched = data.watched
+      ? `${data.watched.enabled}:${data.watched.min_rating}:${data.watched.last_poll || 0}:${data.watched.message || ""}:${(data.watched.items || []).map((i) => `${i.id}:${i.status}:${i.task_id || ""}`).join(",")}`
+      : "";
+    const ai = data.ai
+      ? `${data.ai.configured}:${data.ai.enabled}:${data.ai.base_url || ""}:${data.ai.model || ""}:${data.ai.has_key}:${data.ai.last_run || 0}:${data.ai.message || ""}`
+      : "";
+    const recs = (data.recommendations || []).map((r) => `${r.id}:${r.status}:${r.task_id || ""}`).join(",");
+    return `${data.mode}|${data.has_source}|${data.setup_done}|${remoteFlag}|${drive}|${douban}|${srcs}|${tasks}|${wl}|${watched}|${ai}|${recs}`;
   }
 
   /* ---------- 数据源构建（4K 精选 & 我的片单） ---------- */
@@ -2827,10 +2835,17 @@
     const is115Mode = d.mode === "115";
     const wl = d.watchlist || [];
     const tasks = (d.tasks || []).filter((t) => t.status !== "cancelled");
-    if (!is115Mode && state.sheetTab === "tasks") {
+    const watched = d.watched || {};
+    const watchedItems = watched.items || [];
+    const recs = (d.recommendations || []).filter((r) => r && r.status !== "rejected");
+    const pendingAiCount = recs.filter((r) => r.status === "pending").length;
+    const validTabs = is115Mode ? ["watchlist", "watched", "ai", "tasks"] : ["watchlist", "watched", "ai"];
+    if (!validTabs.includes(state.sheetTab)) {
       state.sheetTab = "watchlist";
     }
-    const isWl = !is115Mode || state.sheetTab !== "tasks";
+    const isWl = state.sheetTab === "watchlist";
+    const isWatched = state.sheetTab === "watched";
+    const isAiTab = state.sheetTab === "ai";
     const sub = d.douban;
 
     let bodyHtml = "";
@@ -2879,6 +2894,56 @@
           <div id="sheet-list-slot">${renderWatchlistRowsHtml(animateRows)}</div>
         `;
       }
+    } else if (isWatched) {
+      if (!watchedItems.length) {
+        bodyHtml = `<div class="empty-row"><span>还没有归档的看过电影。在设置中同步豆瓣「看过」片单后，评分达到门槛的影片会自动出现在这里。</span><button type="button" class="primary btn-sm" data-action="open-settings-douban">打开设置</button></div>`;
+      } else {
+        const rows = watchedItems
+          .map((w) => {
+            const stars = "★".repeat(Math.max(0, Math.min(5, Number(w.rating || 0))));
+            let badge = `<span class="badge">待检索</span>`;
+            let action = `<button type="button" class="text-link" data-action="quick-search" data-title="${esc(cleanMovieTitle(w.title))}">Cue 搜片</button>`;
+            if (w.status === "queued" || w.task_id) {
+              badge = `<span class="badge blue">已提交入库</span>`;
+            } else if (w.status === "ready_magnet" && w.best_magnet) {
+              badge = `<span class="badge ok">已提取磁力</span>`;
+              action = `<button type="button" class="primary btn-sm" data-action="copy-raw-magnet" data-magnet="${esc(w.best_magnet)}">复制磁力</button>`;
+            }
+            return `
+              <li class="row-item">
+                <div class="row-main">
+                  <div class="row-title">${esc(w.title)}</div>
+                  <div class="row-sub">${badge}<span class="num" title="${w.rating || 0} 星">${stars || "未评分"}</span>${w.year ? `<span class="num">${esc(w.year)}</span>` : ""}</div>
+                </div>
+                <div class="row-actions">${action}</div>
+              </li>
+            `;
+          })
+          .join("");
+        bodyHtml = `
+          <div class="sheet-filter-bar">
+            <div class="sheet-filter-top">
+              <span class="help">${esc(watched.nickname || "豆瓣看过")} · ${watched.message ? esc(watched.message) : "共 " + watchedItems.length + " 部"} · 共 ${watchedItems.length} 部</span>
+              <div class="row-actions">
+                <button type="button" class="text-link muted" data-action="open-settings-douban">设置</button>
+              </div>
+            </div>
+          </div>
+          <ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>
+        `;
+      }
+    } else if (isAiTab) {
+      bodyHtml = `
+        <div class="sheet-filter-bar">
+          <div class="sheet-filter-top">
+            <span class="help">${esc((d.ai && d.ai.message) || "根据五星片单每周反推 5 部冷门高分片")} · 待审 ${pendingAiCount} 部</span>
+            <div class="row-actions">
+              <button type="button" class="text-link muted" data-action="open-settings-ai">AI 设置</button>
+            </div>
+          </div>
+        </div>
+        ${renderAiRecommendationRowsHtml(recs, animateRows)}
+      `;
     } else {
       const taskRows = tasks
         .map((t) => {
@@ -2935,15 +3000,15 @@
         : `<div class="empty-row">暂无 ${driveShortLabel()} 入库记录，搜到影片点“存 ${driveShortLabel()}”后会出现在这里。</div>`;
     }
 
-    const headerTitle = is115Mode ? "我的片单与入库" : "我的想看片单";
-    const tabsHtml = is115Mode
-      ? `
+    const headerTitle = is115Mode ? "我的片单与入库" : "我的片单";
+    const tabsHtml = `
         <div class="segmented compact" role="tablist">
           <button type="button" class="${isWl ? "active" : ""}" data-action="sheet-tab" data-tab="watchlist">豆瓣想看 (${wl.length})</button>
-          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">${driveShortLabel()} 入库 (${tasks.length})</button>
+          <button type="button" class="${isWatched ? "active" : ""}" data-action="sheet-tab" data-tab="watched">看过归档 (${watchedItems.length})</button>
+          <button type="button" class="${isAiTab ? "active" : ""}" data-action="sheet-tab" data-tab="ai">AI 待审 (${pendingAiCount})</button>
+          ${is115Mode ? `<button type="button" class="${state.sheetTab === "tasks" ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">${driveShortLabel()} 入库 (${tasks.length})</button>` : ""}
         </div>
-      `
-      : `<span class="drawer-sub num">${sub ? `共 ${wl.length} 部` : ""}</span>`;
+      `;
 
     return `
       <div class="drawer-head">
@@ -3362,6 +3427,12 @@
       cd2Root: $("#cd2-root", dialogContent)?.value,
       cd2Token: $("#cd2-token", dialogContent)?.value,
       baiduCookie: $("#settings-baidu-cookie-input", dialogContent)?.value,
+      watchedMinRating: $("#watched-min-rating", dialogContent)?.value,
+      watchedEnabled: $("#watched-enabled", dialogContent)?.checked,
+      aiBaseUrl: $("#ai-base-url", dialogContent)?.value,
+      aiModel: $("#ai-model", dialogContent)?.value,
+      aiApiKey: $("#ai-api-key", dialogContent)?.value,
+      aiEnabled: $("#ai-enabled", dialogContent)?.checked,
     };
   }
 
@@ -3384,6 +3455,10 @@
       ["#cd2-root", snap.cd2Root],
       ["#cd2-token", snap.cd2Token],
       ["#settings-baidu-cookie-input", snap.baiduCookie],
+      ["#watched-min-rating", snap.watchedMinRating],
+      ["#ai-base-url", snap.aiBaseUrl],
+      ["#ai-model", snap.aiModel],
+      ["#ai-api-key", snap.aiApiKey],
     ];
     for (const [sel, val] of pairs) {
       if (val !== undefined) {
@@ -3395,6 +3470,51 @@
       const chk = $("#settings-douban-enabled", dialogContent);
       if (chk) chk.checked = snap.doubanEnabled;
     }
+    if (typeof snap.watchedEnabled === "boolean") {
+      const chk = $("#watched-enabled", dialogContent);
+      if (chk) chk.checked = snap.watchedEnabled;
+    }
+    if (typeof snap.aiEnabled === "boolean") {
+      const chk = $("#ai-enabled", dialogContent);
+      if (chk) chk.checked = snap.aiEnabled;
+    }
+  }
+
+  function renderAiRecommendationRowsHtml(recs, animateRows = false) {
+    const list = (recs || []).filter((r) => r && r.status !== "rejected");
+    if (!list.length) {
+      return `<p class="help" style="margin:8px 0 0;">暂无待审推荐${state.data?.ai?.enabled ? "，每周会自动生成 5 部，也可点击“立即生成”手动触发。" : "。"} </p>`;
+    }
+    const rank = { pending: 0, queued: 1 };
+    const sorted = [...list].sort(
+      (a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || (b.created || 0) - (a.created || 0)
+    );
+    const rows = sorted
+      .map((r) => {
+        const titleLine = `${r.title}${r.year ? ` (${r.year})` : ""}`;
+        const badge =
+          r.status === "pending"
+            ? `<span class="badge blue">待审</span>`
+            : r.status === "queued"
+              ? `<span class="badge ok">已提交入库</span>`
+              : `<span class="badge">${esc(r.status || "")}</span>`;
+        const actions =
+          r.status === "pending"
+            ? `<button type="button" class="primary btn-sm" data-action="ai-approve" data-rid="${esc(r.id)}">加入入库</button>
+               <button type="button" class="text-link muted" data-action="ai-reject" data-rid="${esc(r.id)}">忽略</button>`
+            : "";
+        return `
+          <li class="row-item">
+            <div class="row-main">
+              <div class="row-title">${esc(titleLine)}</div>
+              <div class="row-sub">${badge}${r.reason ? `<span>${esc(r.reason)}</span>` : ""}</div>
+            </div>
+            <div class="row-actions">${actions}</div>
+          </li>
+        `;
+      })
+      .join("");
+    return `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>`;
   }
 
   function openSettingsDialog({ openAdvanced = false, focusDouban = false } = {}) {
@@ -3637,6 +3757,65 @@ volumes:
         `
         : "";
 
+    const w = d.watched || {};
+    const wMin = Number(w.min_rating || 3);
+    const watchedBlockHtml = `
+          <div class="sub-block" style="margin-top: 12px;">
+            <h4>看过片单归档（${wMin} 星及以上）</h4>
+            <p class="help" style="margin-top: 0;">自动抓取你公开的豆瓣「看过」片单中评分达到门槛的历史电影并归档，后台按当前影片去向检索入库；五星片单也会作为下方 AI 每周荐片的口味依据。</p>
+            <form id="watched-sync-form" class="stack">
+              <div class="input-row">
+                <select id="watched-min-rating" class="select" aria-label="最低收录星级">
+                  <option value="3" ${wMin === 3 ? "selected" : ""}>3 星及以上</option>
+                  <option value="4" ${wMin === 4 ? "selected" : ""}>4 星及以上</option>
+                  <option value="5" ${wMin === 5 ? "selected" : ""}>仅 5 星</option>
+                  <option value="2" ${wMin === 2 ? "selected" : ""}>2 星及以上</option>
+                  <option value="1" ${wMin === 1 ? "selected" : ""}>全部评分</option>
+                </select>
+                <button type="submit" class="secondary btn-sm">保存并同步看过</button>
+              </div>
+              <label class="toggle-row">
+                <input id="watched-enabled" type="checkbox" ${w.enabled || !w.last_poll ? "checked" : ""} />
+                <span>每 6 小时自动检查「看过」片单（新评分达到门槛的影片自动归档）</span>
+              </label>
+              <span class="help">${w.message ? esc(w.message) : "尚未同步看过片单"}</span>
+            </form>
+          </div>`;
+
+    const ai = d.ai || {};
+    const aiRecs = d.recommendations || [];
+    const pendingAiCount = aiRecs.filter((r) => r && r.status === "pending").length;
+    const aiSectionHtml = `
+        <section class="setting-group">
+          <div class="setting-head">
+            <h3 class="setting-title">3. AI 每周荐片（大模型）</h3>
+            <span class="badge ${ai.configured ? "blue" : ""}">${ai.configured ? (ai.enabled ? "每周自动" : "已配置") : "未配置"}</span>
+          </div>
+          <p class="step-desc" style="margin-top:0;">根据你的豆瓣五星看过片单反推口味，每周调用兼容 OpenAI Chat Completions 的大模型 API 推荐 5 部冷门高分电影加入待审队列；你确认后才会检索并放入当前影片去向。</p>
+          <form id="ai-config-form" class="stack">
+            <div class="input-row">
+              <input id="ai-base-url" class="input" type="url" value="${esc(ai.base_url || "")}" placeholder="API 地址，例如 https://api.deepseek.com/v1" aria-label="大模型 API 地址" />
+              <input id="ai-model" class="input" type="text" value="${esc(ai.model || "")}" placeholder="模型名称，例如 deepseek-chat" aria-label="模型名称" />
+            </div>
+            <div class="input-row">
+              <input id="ai-api-key" class="input" type="password" autocomplete="new-password" placeholder="${ai.has_key ? "API Key 已保存，留空不修改" : "API Key（本地 Ollama 等可留空）"}" aria-label="大模型 API Key" />
+              <button type="submit" class="primary btn-sm">保存 AI 设置</button>
+            </div>
+            <label class="toggle-row">
+              <input id="ai-enabled" type="checkbox" ${ai.enabled || !ai.configured ? "checked" : ""} />
+              <span>开启每周自动推荐（上次成功后间隔 7 天自动再生成 5 部）</span>
+            </label>
+            <div class="btn-row">
+              <button type="button" class="secondary btn-sm" data-action="ai-generate" ${ai.configured ? "" : "disabled"}>立即生成 5 部待审推荐</button>
+              <span class="help">${esc(ai.message || (ai.configured ? "尚未生成推荐" : "请填写 API 地址与模型并保存"))}</span>
+            </div>
+          </form>
+          <div class="sub-block" style="margin-top:10px;">
+            <h4>AI 待审队列${pendingAiCount ? `（${pendingAiCount} 部待审）` : ""}</h4>
+            ${renderAiRecommendationRowsHtml(aiRecs)}
+          </div>
+        </section>`;
+
     dialogContent.innerHTML = `
       <div class="dialog-head">
         <h2 class="dialog-title" id="dialog-title">Cue 设置</h2>
@@ -3667,6 +3846,7 @@ volumes:
             </div>
           </form>
           ${baselineNoticeHtml}
+          ${watchedBlockHtml}
         </section>
 
         <section class="setting-group">
@@ -3680,6 +3860,8 @@ volumes:
           </div>
           ${modeSection}
         </section>
+
+        ${aiSectionHtml}
 
         ${
           d.shortcut_available
@@ -3696,7 +3878,7 @@ volumes:
                 return `
         <section class="setting-group">
           <div class="setting-head">
-            <h3 class="setting-title">3. iPhone 侧键识屏入库（Action Button / 轻点背面）</h3>
+            <h3 class="setting-title">4. iPhone 侧键识屏入库（Action Button / 轻点背面）</h3>
           </div>
           <p class="step-desc" style="margin-top:0;">在同一个 Wi-Fi 下安装快捷指令并粘贴下方接口地址（<strong>切勿填 <code>127.0.0.1</code> 或 <code>localhost</code></strong>）；刷到电影画面按一下侧键即可自动识屏入库。</p>
           ${lanRowHtml}
@@ -3711,7 +3893,7 @@ volumes:
 
         <section class="setting-group">
           <div class="setting-head">
-            <h3 class="setting-title">${d.shortcut_available ? "4" : "3"}. 外网访问保护</h3>
+            <h3 class="setting-title">${d.shortcut_available ? "5" : "4"}. 外网访问保护</h3>
             <span class="badge ${d.remote_password_enabled ? "blue" : ""}">${
               d.remote_password_enabled ? "局域网免密 · 外网凭密码访问" : "局域网免密 · 外网已自动拦截"
             }</span>
@@ -3884,6 +4066,25 @@ volumes:
         refreshLiveSurfaces();
       }
     }
+  }
+
+  function startBackgroundPolling(untilDone) {
+    if (state.aiPollTimer) clearTimeout(state.aiPollTimer);
+    let tries = 0;
+    const tick = async () => {
+      tries += 1;
+      try {
+        await loadState({ silent: true });
+      } catch {
+        // ignore transient polling errors
+      }
+      refreshLiveSurfaces();
+      if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+      if ((!untilDone || !untilDone(state.data)) && tries < 48) {
+        state.aiPollTimer = setTimeout(tick, 2500);
+      }
+    };
+    state.aiPollTimer = setTimeout(tick, 2500);
   }
 
   async function runSearch(query) {
@@ -4480,6 +4681,70 @@ volumes:
         }
       } else if (action === "close-dialog") {
         closeDialog();
+      } else if (action === "open-settings-ai") {
+        const hadDrawer = Boolean(state.drawerMode);
+        if (hadDrawer && state.overlayDepth > 1) popOverlayHistoryTo(1);
+        closeDrawer({ keepHistory: hadDrawer });
+        openSettingsDialog();
+        if (dialogEl.open && !state.dialogClosing) {
+          const grp = [...dialogEl.querySelectorAll(".setting-group")].find((el) =>
+            (el.querySelector(".setting-title")?.textContent || "").includes("AI 每周荐片")
+          );
+          grp?.scrollIntoView({ block: "start", behavior: "smooth" });
+        }
+      } else if (action === "ai-generate") {
+        if (btn.disabled) return;
+        const oldLabel = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "分析中…";
+        try {
+          await api("/api/ai/recommendations/generate", { method: "POST" });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+          showToast("AI 已开始分析五星片单，约需十几秒，完成后会显示在待审队列");
+          startBackgroundPolling((data) => !String(data?.ai?.message || "").includes("AI 正在"));
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "启动 AI 推荐失败"));
+        } finally {
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = oldLabel;
+          }
+        }
+      } else if (action === "ai-approve") {
+        if (btn.disabled) return;
+        const oldLabel = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "检索中…";
+        try {
+          await api(`/api/ai/recommendations/${encodeURIComponent(btn.dataset.rid)}/approve`, { method: "POST" });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+          showToast(`已提交到${driveFullLabel()}离线下载`);
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "加入入库失败"));
+        } finally {
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = oldLabel;
+          }
+        }
+      } else if (action === "ai-reject") {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await api(`/api/ai/recommendations/${encodeURIComponent(btn.dataset.rid)}/reject`, { method: "POST" });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+          showToast("已忽略该推荐");
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "忽略推荐失败"));
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "open-settings-douban") {
         const hadDrawer = Boolean(state.drawerMode);
         if (hadDrawer && state.overlayDepth > 1) popOverlayHistoryTo(1);
@@ -4931,6 +5196,61 @@ volumes:
           submitBtn.textContent = origLabel;
         }
         showToast(sanitizeUserErrorMessage(err, "豆瓣保存失败"));
+      }
+    } else if (form.id === "watched-sync-form") {
+      e.preventDefault();
+      const submitBtn = form.querySelector('[type="submit"]');
+      if (submitBtn?.disabled) return;
+      const minRating = parseInt($("#watched-min-rating")?.value || "3", 10) || 3;
+      const enabled = Boolean($("#watched-enabled")?.checked);
+      const origLabel = submitBtn ? submitBtn.textContent : "保存并同步看过";
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "同步中…";
+      }
+      try {
+        await api("/api/cue/douban/watched", {
+          method: "POST",
+          body: { enabled, min_rating: minRating, sync_now: true },
+        });
+        await loadState({ silent: true });
+        refreshLiveSurfaces();
+        if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+        showToast("已开始同步豆瓣「看过」片单，达到星级的影片会自动归档");
+        startBackgroundPolling((data) => !String(data?.watched?.message || "").includes("正在同步"));
+      } catch (err) {
+        if (submitBtn && submitBtn.isConnected) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = origLabel;
+        }
+        showToast(sanitizeUserErrorMessage(err, "看过片单同步失败"));
+      }
+    } else if (form.id === "ai-config-form") {
+      e.preventDefault();
+      const submitBtn = form.querySelector('[type="submit"]');
+      if (submitBtn?.disabled) return;
+      const baseUrl = ($("#ai-base-url")?.value || "").trim();
+      const model = ($("#ai-model")?.value || "").trim();
+      const apiKey = ($("#ai-api-key")?.value || "").trim();
+      const enabled = Boolean($("#ai-enabled")?.checked);
+      if (!baseUrl || !model) {
+        showToast("请填写大模型 API 地址与模型名称");
+        return;
+      }
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        await api("/api/ai/config", {
+          method: "POST",
+          body: { base_url: baseUrl, model, api_key: apiKey, enabled },
+        });
+        await loadState({ silent: true });
+        refreshLiveSurfaces();
+        renderSettingsDialog();
+        showToast(enabled ? "AI 设置已保存，将每周自动生成 5 部待审推荐" : "AI 设置已保存");
+      } catch (err) {
+        showToast(sanitizeUserErrorMessage(err, "保存 AI 设置失败"));
+      } finally {
+        if (submitBtn?.isConnected) submitBtn.disabled = false;
       }
     } else if (form.id === "remote-access-form") {
       e.preventDefault();

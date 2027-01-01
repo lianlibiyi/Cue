@@ -974,6 +974,11 @@ input[type="search"]::-webkit-search-results-decoration {
   padding: 4px 11px;
 }
 
+.drawer-head .segmented.compact {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
 .icon-close {
   width: 28px;
   height: 28px;

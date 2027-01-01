@@ -409,6 +409,20 @@ class CueDoubanBody(Model):
     enabled: bool = True
 
 
+class WatchedSyncBody(Model):
+    enabled: bool = True
+    min_rating: int = Field(default=3, ge=1, le=5)
+    sync_now: bool = True
+
+
+class AiConfigBody(Model):
+    base_url: str = Field(default="", max_length=500)
+    model: str = Field(default="", max_length=120)
+    api_key: str = Field(default="", max_length=2000)
+    enabled: bool = False
+    clear_api_key: bool = False
+
+
 class QrStartBody(Model):
     app: str = "alipaymini"
 
@@ -1259,6 +1273,54 @@ def create_app(
     shortcut_file = Path(__file__).parent / "shortcuts" / "cue.shortcut"
     lan_ip_cache: dict[str, object] = {"ts": 0.0, "ip": ""}
 
+    def _watched_state():
+        rows = store.watched_archive()
+        items = []
+        for row in rows:
+            cover = row.pop("cover", "")
+            row["poster"] = f"/api/posters/{row['subject_id']}" if cover else None
+            if row.get("status") != "ready_magnet":
+                row.pop("best_magnet", None)
+            items.append(row)
+        raw_min = store.get_setting("watched_min_rating", "3")
+        try:
+            min_rating = min(5, max(1, int(raw_min)))
+        except (TypeError, ValueError):
+            min_rating = 3
+        try:
+            last_poll = float(store.get_setting("watched_last_poll", "") or 0)
+        except (TypeError, ValueError):
+            last_poll = 0.0
+        return {
+            "enabled": store.get_setting("watched_enabled", "0") == "1",
+            "min_rating": min_rating,
+            "user_id": store.get_setting("watched_uid", ""),
+            "nickname": store.get_setting("watched_nickname", ""),
+            "last_poll": last_poll,
+            "message": store.get_setting("watched_message", ""),
+            "total": len(items),
+            "counts": dict(Counter(i["status"] for i in items)),
+            "items": items,
+        }
+
+    def _ai_state():
+        cfg = store.get_ai_config(private=False)
+        meta = store.ai_meta()
+        next_run = 0.0
+        if cfg.get("enabled"):
+            if meta["last_run"]:
+                next_run = meta["last_run"] + Engine.AI_WEEKLY_INTERVAL
+            elif meta["last_attempt"]:
+                next_run = meta["last_attempt"] + Engine.AI_RETRY_INTERVAL
+        return {
+            **cfg,
+            "configured": bool(cfg.get("base_url") and cfg.get("model")),
+            "last_run": meta["last_run"],
+            "last_attempt": meta["last_attempt"],
+            "next_run": next_run,
+            "message": meta["message"],
+        }
+
     def _compute_lan_url(request: Request | None) -> str:
         if is_demo:
             return ""
@@ -1332,6 +1394,19 @@ def create_app(
                 "connections": [],
                 "douban": None,
                 "watchlist": [],
+                "watched": {
+                    "enabled": False,
+                    "min_rating": 3,
+                    "user_id": "",
+                    "nickname": "",
+                    "last_poll": 0,
+                    "message": "",
+                    "total": 0,
+                    "counts": {},
+                    "items": [],
+                },
+                "ai": _ai_state(),
+                "recommendations": [],
                 "tasks": [],
                 "worker": {"enabled": False, "last_tick": 0, "message": ""},
             }
@@ -1367,6 +1442,9 @@ def create_app(
             "connections": conns,
             "douban": subs[0] if subs else None,
             "watchlist": wl,
+            "watched": _watched_state(),
+            "ai": _ai_state(),
+            "recommendations": store.ai_recommendations(),
             "tasks": store.tasks(),
             "worker": {"enabled": worker, "last_tick": engine.last_tick, "message": engine.worker_error},
         }
@@ -1481,6 +1559,58 @@ def create_app(
             except Exception as exc:
                 sync_error = str(exc)
         return {"subscription": store.subscription(sub["id"]), "sync_error": sync_error}
+
+    @app.post("/api/cue/douban/watched")
+    def cue_save_watched(body: WatchedSyncBody):
+        _guard_demo()
+        with engine.lock:
+            subs = store.subscriptions()
+            uid = next((str(s.get("user_id") or "") for s in subs if s.get("user_id")), "")
+            if not uid:
+                uid = str(store.get_setting("watched_uid", "") or "")
+            if not uid or not is_valid_douban_uid(uid):
+                raise ValueError("请先绑定豆瓣账号，再同步「看过」片单")
+            store.set_setting("watched_enabled", "1" if body.enabled else "0")
+            store.set_setting("watched_min_rating", str(body.min_rating))
+            store.set_setting("watched_uid", uid)
+            if not body.sync_now:
+                if not store.get_setting("watched_message", ""):
+                    store.set_setting("watched_message", "已保存看过片单归档设置")
+        if body.sync_now:
+            engine.start_watched_sync(uid)
+        return {"ok": True, "watched": _watched_state()}
+
+    @app.get("/api/watched")
+    def api_watched():
+        if is_demo:
+            return {"enabled": False, "min_rating": 3, "total": 0, "items": []}
+        return _watched_state()
+
+    @app.post("/api/ai/config")
+    def api_ai_config(body: AiConfigBody):
+        _guard_demo()
+        with engine.lock:
+            public = store.save_ai_config(body.model_dump())
+        return {"ok": True, "ai": _ai_state(), "config": public}
+
+    @app.post("/api/ai/recommendations/generate")
+    def api_ai_generate():
+        _guard_demo()
+        engine.start_ai_generation(manual=True)
+        return {"ok": True, "ai": _ai_state()}
+
+    @app.post("/api/ai/recommendations/{rid}/approve")
+    def api_ai_approve(rid: str):
+        _guard_demo()
+        res = engine.approve_ai_recommendation(rid)
+        res["ai"] = _ai_state()
+        return res
+
+    @app.post("/api/ai/recommendations/{rid}/reject")
+    def api_ai_reject(rid: str):
+        _guard_demo()
+        rec = engine.reject_ai_recommendation(rid)
+        return {"ok": True, "recommendation": rec}
 
     @app.delete("/api/cue/douban")
     def cue_delete_douban():
@@ -1845,6 +1975,14 @@ def create_app(
             ],
             "subscriptions": len(store.subscriptions()),
             "tasks_summary": dict(Counter(t["status"] for t in store.tasks())),
+            "watched_archive": len(store.watched_archive()),
+            "ai": {
+                "configured": bool(_ai_state()["configured"]),
+                "enabled": bool(_ai_state()["enabled"]),
+                "model": _ai_state()["model"],
+                "has_key": bool(_ai_state()["has_key"]),
+            },
+            "ai_recommendations": dict(Counter(r["status"] for r in store.ai_recommendations())),
             "worker_error": engine.worker_error,
             "recent_events": [e["message"] for e in store.events()[:12]],
         }

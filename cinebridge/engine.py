@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from .ai import request_recommendations
 from .baidu import BaiduAuthError, BaiduPan
 from .cd2 import CD2
 from .connectors import (
@@ -18,6 +19,7 @@ from .connectors import (
     GatewaySource,
     JsonSource,
     choose_candidate,
+    is_valid_douban_uid,
     safe_poster_url,
 )
 from .core import is_safe_user_error, normalize_magnet
@@ -43,6 +45,11 @@ def _drive_label(kind: str) -> str:
 
 class Engine:
     SEARCH_CACHE_TTL = 120.0
+    WATCHED_SYNC_INTERVAL = 6 * 3600
+    WATCHED_SEARCH_INTERVAL = 6 * 3600
+    WATCHED_SEARCH_BATCH = 12
+    AI_WEEKLY_INTERVAL = 7 * 24 * 3600
+    AI_RETRY_INTERVAL = 6 * 3600
 
     def __init__(self, store, downloader_factory=None, default_gateway: str = ""):
         self.store = store
@@ -53,6 +60,8 @@ class Engine:
         self._search_waiting_lock = threading.Lock()
         self._search_pending = False
         self._syncing_sids: set[str] = set()
+        self._syncing_watched = False
+        self._ai_gate = threading.Lock()
         self._search_cache: dict[tuple, tuple[float, list[dict]]] = {}
         self._verify_retries: dict[str, int] = {}
         self._last_auth_event_ts = 0.0
@@ -648,6 +657,15 @@ class Engine:
                         "UPDATE watchlist SET status='waiting', last_search=0 WHERE id=?",
                         (row["id"],),
                     )
+        for row in self.store.watched_archive():
+            if row["status"] != "ready_magnet" or not row.get("best_magnet"):
+                continue
+            try:
+                task = self.store.enqueue(row["title"], row["best_magnet"], downloader_id, root)
+                self.store.update_watched(row["id"], status="queued", task_id=task["id"], searched_at=time.time())
+                promoted += 1
+            except Exception:
+                self.store.update_watched(row["id"], status="waiting", last_search=0)
         if promoted:
             self.wake()
         return promoted
@@ -660,6 +678,7 @@ class Engine:
             while self._search_pending and not self.stop_event.is_set():
                 self._search_pending = False
                 self._search_waiting_inner()
+                self._search_watched_inner()
         finally:
             self._search_waiting_lock.release()
 
@@ -735,6 +754,348 @@ class Engine:
                             (short_retry_ts, item["id"]),
                         )
 
+    # ---------- 豆瓣「看过」≥3 星自动归档 ----------
+
+    def _watched_uid(self, explicit: str = "") -> str:
+        uid = str(explicit or "").strip()
+        if not uid:
+            uid = str(self.store.get_setting("watched_uid", "") or "").strip()
+        if not uid:
+            for sub in self.store.subscriptions():
+                cand = str(sub.get("user_id") or "").strip()
+                if cand and is_valid_douban_uid(cand):
+                    uid = cand
+                    break
+        if not uid or not is_valid_douban_uid(uid):
+            raise ValueError("请先绑定豆瓣账号，再同步「看过」片单")
+        return uid
+
+    def _run_watched_sync(self, user_id: str, manual: bool):
+        source = None
+        attempt_ts = time.time()
+        try:
+            with self.lock:
+                uid = self._watched_uid(user_id)
+                min_rating_raw = self.store.get_setting("watched_min_rating", "3")
+                try:
+                    min_rating = int(min_rating_raw)
+                except (TypeError, ValueError):
+                    min_rating = 3
+                if min_rating < 1 or min_rating > 5:
+                    min_rating = 3
+                prev_attempt_raw = self.store.get_setting("watched_last_attempt", "")
+                prev_attempt = 0.0
+                with contextlib.suppress(TypeError, ValueError):
+                    prev_attempt = float(prev_attempt_raw or 0)
+                if manual and attempt_ts - prev_attempt < 15:
+                    wait_s = max(1, int(15 - (attempt_ts - prev_attempt)))
+                    raise ValueError(f"刚刚同步过「看过」片单，请等 {wait_s} 秒后再试")
+                if not manual:
+                    backoff_raw = self.store.get_setting("watched_backoff_until", "")
+                    backoff = 0.0
+                    with contextlib.suppress(TypeError, ValueError):
+                        backoff = float(backoff_raw or 0)
+                    if attempt_ts < backoff:
+                        raise ValueError("豆瓣反爬退避冷却中，请稍后再试")
+                self.store.set_setting("watched_uid", uid)
+                self.store.set_setting("watched_last_attempt", attempt_ts)
+                self.store.set_setting("watched_message", "正在同步豆瓣「看过」片单…")
+            source = DoubanSource(allow_truncate=True)
+            items = source.fetch(uid, ["collect"], min_rating=min_rating)
+            snap = dict(source.snapshot or {})
+            with self.lock:
+                res = self.store.ingest_watched(items)
+                self.store.set_setting("watched_last_attempt", attempt_ts)
+                self.store.set_setting("watched_last_poll", time.time())
+                self.store.set_setting("watched_backoff_until", 0)
+                self.store.set_setting("watched_nickname", str(source.nickname or "")[:60])
+                self.store.set_setting("watched_declared", int(snap.get("declared") or 0))
+                self.store.set_setting("watched_visible", int(snap.get("visible") or len(items)))
+                visible_note = ""
+                declared = int(snap.get("declared") or 0)
+                filtered_count = int(snap.get("filtered") or 0)
+                if declared > res["total"]:
+                    reasons = []
+                    if filtered_count > 0:
+                        reasons.append(f"{filtered_count} 条低于 {min_rating}★未收录")
+                    remaining = declared - res["total"] - filtered_count
+                    if remaining > 0:
+                        reasons.append("部分未公开")
+                    note = f"（{'，'.join(reasons)}）" if reasons else ""
+                    visible_note = f"，页面标注 {declared} 条{note}"
+                self.store.set_setting(
+                    "watched_message",
+                    f"已同步看过影视：归档 {res['total']} 部（≥{min_rating}★，本次新增 {res['inserted']} 部）"
+                    + visible_note,
+                )
+            self.wake()
+            if items:
+                self.trigger_search_async()
+            return {
+                "total": res["total"],
+                "inserted": res["inserted"],
+                "fetched": len(items),
+                "filtered": int(snap.get("filtered") or 0),
+                "min_rating": min_rating,
+            }
+        except Exception as exc:
+            message = str(exc) if is_safe_user_error(exc) else "豆瓣访问失败，请检查公开片单与网络连接"
+            with self.lock:
+                self.store.set_setting("watched_message", message)
+                if not manual and isinstance(exc, DoubanRateLimitError):
+                    self.store.set_setting("watched_backoff_until", time.time() + 1800)
+            raise ValueError(message) from None
+        finally:
+            if source is not None:
+                with contextlib.suppress(Exception):
+                    source.http.close()
+            with self.lock:
+                self._syncing_watched = False
+
+    def sync_watched(self, user_id: str = "", manual: bool = True):
+        """Synchronize the user's public Douban 'watched' list, archiving entries with rating >= min_rating."""
+        with self.lock:
+            if self._syncing_watched:
+                raise ValueError("看过片单正在同步中，请稍候")
+            self._syncing_watched = True
+        return self._run_watched_sync(user_id, manual)
+
+    def start_watched_sync(self, user_id: str = ""):
+        with self.lock:
+            if self._syncing_watched:
+                raise ValueError("看过片单正在同步中，请稍候")
+            self._syncing_watched = True
+            self.store.set_setting("watched_message", "正在同步豆瓣「看过」片单…")
+
+        def _bg():
+            with contextlib.suppress(Exception):
+                self._run_watched_sync(user_id, manual=True)
+
+        threading.Thread(target=_bg, daemon=True, name="cinebridge-watched-sync").start()
+
+    def maybe_sync_watched(self):
+        try:
+            if self.store.get_setting("watched_enabled", "0") != "1":
+                return
+            try:
+                uid = self._watched_uid()
+            except ValueError:
+                return
+            now = time.time()
+            backoff = 0.0
+            with contextlib.suppress(TypeError, ValueError):
+                backoff = float(self.store.get_setting("watched_backoff_until", "") or 0)
+            if now < backoff:
+                return
+            last_attempt = 0.0
+            with contextlib.suppress(TypeError, ValueError):
+                last_attempt = float(self.store.get_setting("watched_last_attempt", "") or 0)
+            if now - last_attempt < self.WATCHED_SYNC_INTERVAL:
+                return
+            self.start_watched_sync(uid)
+        except Exception:
+            pass
+
+    def _search_watched_inner(self):
+        drive_conns = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
+        mode = self.store.get_setting("mode", "") or ("115" if drive_conns else "magnet")
+        magnet_mode = mode == "magnet"
+        if not magnet_mode and not drive_conns:
+            return
+        processed = 0
+        for item in self.store.watched_archive():
+            if self.stop_event.is_set():
+                break
+            now = time.time()
+            if item["status"] != "waiting" or now - item["last_search"] < self.WATCHED_SEARCH_INTERVAL:
+                continue
+            if processed >= self.WATCHED_SEARCH_BATCH:
+                break
+            processed += 1
+            search_res = self.search(item["title"])
+            items_found = search_res.get("items") or []
+            had_error = bool(search_res.get("errors")) and not items_found
+            short_retry_ts = now - self.WATCHED_SEARCH_INTERVAL + 180
+            candidate = choose_candidate(
+                item["title"], item["year"], items_found, allow_single_episode=False
+            )
+            cur = self.store.watched_archive_item(item["id"])
+            if not cur or cur["status"] != "waiting":
+                continue
+            if not candidate:
+                next_ts = short_retry_ts if had_error else now
+                self.store.update_watched(item["id"], last_search=next_ts)
+                continue
+            if magnet_mode:
+                try:
+                    magnet = self.resolve(candidate["id"])
+                    self.store.update_watched(
+                        item["id"],
+                        status="ready_magnet",
+                        best_magnet=magnet,
+                        best_name=candidate.get("name", candidate["title"]),
+                        best_resolution=int(candidate.get("resolution") or 0),
+                        last_search=now,
+                        searched_at=now,
+                    )
+                except Exception:
+                    self.store.update_watched(item["id"], last_search=short_retry_ts)
+                continue
+            try:
+                task = self.enqueue_resource(candidate["id"])
+                self.store.update_watched(
+                    item["id"], status="queued", task_id=task["id"], last_search=now, searched_at=now
+                )
+                self.wake()
+            except Exception:
+                self.store.update_watched(item["id"], last_search=short_retry_ts)
+                self.store.event("看过归档下载提交准备失败，保留条目等待下次重试")
+
+    # ---------- 大模型每周反推 5 部冷门高分片 ----------
+
+    def _five_star_archive(self):
+        return [r for r in self.store.watched_archive() if int(r.get("rating") or 0) >= 5]
+
+    def generate_ai_recommendations(self, manual: bool = True):
+        if not self._ai_gate.acquire(blocking=False):
+            raise ValueError("AI 正在分析五星片单，请稍候")
+        try:
+            return self._generate_ai_inner(manual)
+        finally:
+            self._ai_gate.release()
+
+    def _generate_ai_inner(self, manual: bool = True):
+        attempt = time.time()
+        cfg = self.store.get_ai_config(private=True)
+        if not cfg.get("base_url") or not cfg.get("model"):
+            msg = "请先配置大模型 API 地址与模型"
+            self.store.set_ai_meta(last_attempt=attempt, message=msg)
+            raise ValueError(msg)
+        five_star_rows = self._five_star_archive()
+        if not five_star_rows:
+            msg = "还没有五星看过的电影，请先同步豆瓣「看过」片单并确认存在五星评分"
+            self.store.set_ai_meta(last_attempt=attempt, message=msg)
+            raise ValueError(msg)
+        five_star = [{"title": r["title"], "year": r.get("year")} for r in five_star_rows[:200]]
+        excluded: list[str] = []
+        seen: set[str] = set()
+        for row in self.store.watched_archive():
+            title = str(row.get("title") or "").strip()
+            if title and title not in seen:
+                seen.add(title)
+                excluded.append(title)
+        for row in self.store.watchlist():
+            title = str(row.get("title") or "").strip()
+            if title and title not in seen:
+                seen.add(title)
+                excluded.append(title)
+        for row in self.store.ai_recommendations():
+            title = str(row.get("title") or "").strip()
+            if title and title not in seen:
+                seen.add(title)
+                excluded.append(title)
+        self.store.set_ai_meta(last_attempt=attempt, message="AI 正在根据你的五星片单反推口味并筛选冷门高分片…")
+        try:
+            recs = request_recommendations(cfg, five_star, excluded)
+        except Exception as exc:
+            msg = str(exc) if is_safe_user_error(exc) else "大模型推荐失败，请检查 API 配置与网络连接"
+            self.store.set_ai_meta(last_attempt=attempt, message=msg)
+            raise ValueError(msg) from None
+        with self.lock:
+            batch = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
+            inserted = self.store.save_ai_recommendations(recs, batch=batch)
+            now = time.time()
+            if not inserted:
+                msg = "大模型推荐结果均已在历史队列中，本次未新增，请稍后重试"
+                self.store.set_ai_meta(last_attempt=attempt, message=msg)
+                raise ValueError(msg)
+            self.store.set_ai_meta(
+                last_run=now,
+                last_attempt=now,
+                message=f"已生成 {len(inserted)} 部待审推荐（{batch}）",
+            )
+        self.wake()
+        return {"inserted": inserted, "skipped": max(0, len(recs) - len(inserted)), "batch": batch}
+
+
+    def start_ai_generation(self, manual: bool = True):
+        cfg = self.store.get_ai_config(private=False)
+        if not cfg.get("base_url") or not cfg.get("model"):
+            raise ValueError("请先配置大模型 API 地址与模型")
+        if not self._five_star_archive():
+            raise ValueError("还没有五星看过的电影，请先同步豆瓣「看过」片单并确认存在五星评分")
+        if not self._ai_gate.acquire(blocking=False):
+            raise ValueError("AI 正在分析五星片单，请稍候")
+        try:
+            self.store.set_ai_meta(message="AI 正在根据你的五星片单反推口味并筛选冷门高分片…")
+
+            def _bg():
+                try:
+                    self._generate_ai_inner(manual)
+                except Exception:
+                    pass
+                finally:
+                    self._ai_gate.release()
+
+            threading.Thread(target=_bg, daemon=True, name="cinebridge-ai").start()
+        except Exception:
+            self._ai_gate.release()
+            raise
+
+    def maybe_start_ai_weekly(self):
+        try:
+            if self.stop_event.is_set():
+                return
+            cfg = self.store.get_ai_config(private=True)
+            if not cfg.get("enabled") or not cfg.get("base_url") or not cfg.get("model"):
+                return
+            now = time.time()
+            meta = self.store.ai_meta()
+            if meta["last_run"] and now - meta["last_run"] < self.AI_WEEKLY_INTERVAL:
+                return
+            if meta["last_attempt"] and now - meta["last_attempt"] < self.AI_RETRY_INTERVAL:
+                return
+            if not self._five_star_archive():
+                if "尚无五星看过记录" not in str(meta.get("message") or ""):
+                    self.store.set_ai_meta(message="尚无五星看过记录，待同步「看过」片单后自动生成每周推荐")
+                return
+            self.start_ai_generation(manual=False)
+        except Exception:
+            pass
+
+    def approve_ai_recommendation(self, rid: str):
+        rec = self.store.ai_recommendation(rid)
+        if not rec:
+            raise ValueError("推荐条目不存在")
+        if rec["status"] != "pending":
+            raise ValueError("该推荐已处理，无需重复操作")
+        drive_conns = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
+        if not drive_conns:
+            raise ValueError("请先连接网盘并选择影片去向")
+        search_res = self.search(rec["title"])
+        items_found = search_res.get("items") or []
+        candidate = choose_candidate(rec["title"], rec.get("year"), items_found, allow_single_episode=False)
+        if not candidate:
+            raise ValueError("暂未找到匹配的可用片源，请稍后重试或忽略该推荐")
+        with self.lock:
+            cur = self.store.ai_recommendation(rid)
+            if not cur or cur["status"] != "pending":
+                raise ValueError("该推荐已处理，无需重复操作")
+            task = self.enqueue_resource(candidate["id"])
+            updated = self.store.update_ai_recommendation(
+                rid, status="queued", task_id=task["id"], decided=time.time()
+            )
+        self.wake()
+        return {"ok": True, "recommendation": updated, "task_id": task["id"]}
+
+    def reject_ai_recommendation(self, rid: str):
+        rec = self.store.ai_recommendation(rid)
+        if not rec:
+            raise ValueError("推荐条目不存在")
+        if rec["status"] != "pending":
+            return rec
+        return self.store.update_ai_recommendation(rid, status="rejected", decided=time.time())
+
     def _arm_empty_title_repair(self):
         """Reset sync cooldown on startup for subscriptions whose watchlist has v2.0.0 empty titles."""
         with self.store.write_db() as db:
@@ -774,6 +1135,8 @@ class Engine:
                         with contextlib.suppress(ValueError):
                             self.sync(sub["id"], manual=False)
                 self.search_waiting()
+                self.maybe_sync_watched()
+                self.maybe_start_ai_weekly()
                 self.store.cleanup_resources()
                 self.worker_error = ""
             except Exception:

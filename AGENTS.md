@@ -11,7 +11,9 @@
 ## 二、核心目录与扩展切入点
 
 - `cinebridge/engine.py`：核心调度引擎（检索缓存、豆瓣基线与增量同步、自动优选 4K 候选源、后台定时轮询线程）。
-  - 想改「豆瓣多用户 Follow」或「历史高分电影自动归档」：从 `Engine` 的同步循环与 `DoubanSource` 切入。
+  - 豆瓣「看过」高分归档与 AI 每周荐片调度：`Engine.sync_watched` / `maybe_sync_watched` / `_search_watched_inner`（3★ 及以上公开「看过」归档并自动检索入库）与 `Engine.generate_ai_recommendations` / `maybe_start_ai_weekly` / `approve_ai_recommendation`（每周 5 部待审队列）。
+- `cinebridge/ai.py`：OpenAI Chat Completions 兼容的大模型调用、提示词构造与推荐结果解析；配置存于 `Store.get_ai_config/save_ai_config`（加密存储，公开视图仅暴露 `has_key`），诊断接口永不返回 API Key。
+  - 新增表：`watched_archive`（看过归档与检索状态）与 `ai_recommendations`（AI 待审/已入库/已忽略队列）。
 - `cinebridge/connectors.py`：片单源与检索源协议层（`DoubanSource`、`GatewaySource`、`AlistSource`、`JsonSource` 以及画质打分优选函数 `choose_candidate`）。
   - 想自定义画质优先级（例如优先 `1080P` 小体积、或强制要求带 `中文字幕` / `杜比视界`）：直接调整 `choose_candidate`。
 - `cinebridge/p115.py` / `cinebridge/cd2.py`：下载器实现层。

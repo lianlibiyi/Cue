@@ -1152,11 +1152,21 @@ class DoubanSource:
             ) as p_http:
                 return self._stream_douban_once(p_http, url, limit)
 
-    def fetch(self, user_id, statuses, max_pages=100, on_preview=None):
+    def fetch(self, user_id, statuses, max_pages=100, on_preview=None, min_rating=None):
         if not is_valid_douban_uid(user_id):
             raise ValueError("豆瓣用户 ID 格式不正确")
+        if min_rating is not None:
+            try:
+                min_rating = int(min_rating)
+            except (TypeError, ValueError):
+                raise ValueError("最低评分须为 1 到 5 的整数") from None
+            if min_rating < 1 or min_rating > 5:
+                raise ValueError("最低评分须为 1 到 5 的整数")
         items = {}
         self.snapshot = {"visible": 0, "declared": 0, "visibility_gap": False}
+        if min_rating is not None:
+            self.snapshot["min_rating"] = min_rating
+            self.snapshot["filtered"] = 0
         self.nickname = ""
         preview_emitted = False
         for idx_status, status in enumerate(statuses):
@@ -1235,6 +1245,19 @@ class DoubanSource:
                         continue
                     intro = item.select_one(".intro")
                     year = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", intro.get_text() if intro else "")
+                    rating = None
+                    rating_el = item.select_one(
+                        "span.rating5-t, span.rating4-t, span.rating3-t, span.rating2-t, span.rating1-t"
+                    )
+                    if rating_el:
+                        rating_m = re.search(r"rating([1-5])-t", " ".join(rating_el.get("class") or []))
+                        if rating_m:
+                            rating = int(rating_m.group(1))
+                    if min_rating is not None and (rating is None or rating < min_rating):
+                        status_ids.add(match[1])
+                        count += 1
+                        self.snapshot["filtered"] += 1
+                        continue
                     items.setdefault(
                         match[1],
                         {
@@ -1242,6 +1265,7 @@ class DoubanSource:
                             "title": primary_title,
                             "year": int(year[1]) if year else None,
                             "douban_status": status,
+                            "rating": rating,
                             "cover": douban_cover(item),
                             "marked_date": (
                                 item.select_one(".date").get_text(strip=True)
