@@ -898,16 +898,30 @@
   }
 
   function isRawDiscName(name) {
-    return /(?:\b(?:bdmv|iso|bdiso|dvdiso|disc\s*\d+)\b|蓝光\s*iso|蓝光原盘|原盘\s*(?:bdmv|diy|iso)|\[原盘|【原盘|\.iso\b)/i.test(
+    return /(?:\b(?:bdmv|iso|bdiso|dvdiso|bd25|bd50|disc\s*\d+)\b|blu-?ray[\s._-]*(?:folder|disc)|蓝光\s*(?:iso|原盘|文件夹)|原盘\s*(?:bdmv|diy|iso|镜像|文件夹)|\[原盘|【原盘|\.iso\b)/i.test(
       String(name || "")
     );
   }
 
-  function extractFeatureTags(name) {
+  function isBdmvFolderResource(name) {
+    return /(?:\b(?:bdmv|bdiso|dvdiso|bd25|bd50)\b|blu-?ray[\s._-]*folder|蓝光\s*文件夹|bdmv\s*蓝光\s*文件夹)/i.test(
+      String(name || "")
+    );
+  }
+
+  function extractFeatureTags(name, opts = {}) {
     const s = String(name || "");
     const tags = [];
     if (isRawDiscName(s)) {
-      tags.push({ text: "原盘镜像(需专业播放器)", cls: "warn" });
+      const baiduOffline = Boolean(opts.baiduOffline);
+      tags.push({
+        text: baiduOffline
+          ? isBdmvFolderResource(s)
+            ? "BDMV 蓝光文件夹不适用百度网盘离线"
+            : "BDMV/蓝光原盘不适用百度网盘离线"
+          : "原盘镜像(需专业播放器)",
+        cls: "warn",
+      });
     } else if (/\bremux\b/i.test(s)) {
       tags.push({ text: "REMUX 无损", cls: "" });
     }
@@ -1520,7 +1534,7 @@
           statusMeta = `正在入库 ${pct}%`;
         } else if (["queued", "submitting", "submitted", "downloaded"].includes(t.status)) {
           statusTone = "blue";
-          statusMeta = "正在入库 115";
+          statusMeta = `正在入库 ${driveShortLabel()}`;
         } else if (t.status === "failed") {
           statusTone = "";
           statusMeta = "入库失败";
@@ -2651,6 +2665,7 @@
 
     const mode = state.data?.mode || "magnet";
     const has115 = Boolean(state.data?.has_115);
+    const baiduOffline = mode === "115" && state.data?.drive?.kind === "baidu";
     const { deduped, filtered } = getProcessedSearchItems();
     const { byId: tasksById, byHash: tasksByHash } = taskMaps();
 
@@ -2658,7 +2673,7 @@
       .map((it) => {
         const resLabel = formatRes(effectiveResolution(it));
         const sz = formatBytes(it.size) || extractSizeFromName(it.name);
-        const featTags = extractFeatureTags(it.name);
+        const featTags = extractFeatureTags(`${it.name || ""} ${it.title || ""}`, { baiduOffline });
 
         const badges = [];
         if (resLabel === "4K") {
@@ -2726,6 +2741,9 @@
     const errBanner = errors.length
       ? `<div class="help error">${esc(errors.map((e) => `${e.source}：${e.message}`).join("；"))}</div>`
       : "";
+    const baiduDiscHint = baiduOffline
+      ? `<div class="help warn">提示：BDMV 蓝光文件夹 / 蓝光原盘镜像资源不适用百度网盘离线，建议优先选择 MKV / REMUX 单文件版本。</div>`
+      : "";
 
     let emptyHtml = "";
     if (!rows) {
@@ -2756,6 +2774,7 @@
       </div>
       <div class="drawer-body">
         ${errBanner}
+        ${baiduDiscHint}
         ${rows ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>` : emptyHtml}
       </div>
     `;
@@ -2968,7 +2987,7 @@
           } else if (t.status === "failed") {
             badge = `<span class="badge danger">失败</span>`;
             // 优先醒目展示真实 115 错误原因，不再被 t.folder 短路吞掉
-            subInfoHtml = `<span class="task-err-text">${esc(t.message || "提交失败，请检查 115 登录态或离线配额")}</span>`;
+            subInfoHtml = `<span class="task-err-text">${esc(t.message || `提交失败，请检查${driveShortLabel()}登录态或离线配额`)}</span>`;
             actions = `
               <button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(t.id)}">重试</button>
               <button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(t.id)}">移除</button>
@@ -5034,7 +5053,7 @@ volumes:
           });
           await loadState({ silent: true });
           refreshLiveSurfaces();
-          showToast("已重新提交到 115");
+          showToast(`已重新提交到 ${driveShortLabel()}`);
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }

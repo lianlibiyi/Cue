@@ -1237,6 +1237,14 @@ input[type="search"]::-webkit-search-results-decoration {
   color: #6be88b;
 }
 
+.help.warn {
+  color: #ffc266;
+}
+
+.drawer-body > .help.warn {
+  margin: 0 0 10px;
+}
+
 dialog {
   width: min(550px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
