@@ -16,8 +16,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Cue Desktop System Tray Service")]
 [assembly: AssemblyCompany("Mukicheung")]
 [assembly: AssemblyProduct("Cue")]
-[assembly: AssemblyVersion("2.2.3.0")]
-[assembly: AssemblyFileVersion("2.2.3.0")]
+[assembly: AssemblyVersion("2.2.4.0")]
+[assembly: AssemblyFileVersion("2.2.4.0")]
 
 namespace CueTrayApp
 {

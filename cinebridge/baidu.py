@@ -363,6 +363,47 @@ class BaiduPan:
     def prepare(self, folder: str) -> str:
         return self._ensure_dir(normalize_cloud_path(folder, default="/"), create=True)
 
+    def _magnet_selected_idx(self, magnet: str, folder: str, tok: str) -> str:
+        """Pick the largest video file in a multi-file torrent."""
+        try:
+            r = self.http.post(
+                "https://pan.baidu.com/rest/2.0/services/cloud_dl",
+                params=self._common(tok),
+                data={
+                    "method": "query_magnetinfo",
+                    "app_id": BAIDU_APP_ID,
+                    "type": "4",
+                    "save_path": folder,
+                    "source_url": magnet,
+                    "t": str(int(time.time())),
+                },
+            )
+            obj = r.json()
+            info = obj.get("magnet_info") if isinstance(obj, dict) else None
+            if not isinstance(info, list) or not info:
+                return "1"
+            exts = (
+                ".mkv", ".mp4", ".avi", ".mov", ".ts", ".m2ts", ".rmvb", ".wmv",
+                ".flv", ".webm", ".m4v", ".mpg", ".mpeg",
+            )
+            best_i = 0
+            best_score = (-1, -1)
+            for i, item in enumerate(info):
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("file_name") or item.get("file_path") or "").lower()
+                try:
+                    size = int(item.get("size") or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                score = (1 if name.endswith(exts) else 0, size)
+                if score > best_score:
+                    best_score = score
+                    best_i = i
+            return str(best_i + 1)
+        except Exception:
+            return "1"
+
     def submit(
         self, magnet: str, folder: str, captcha_code: str = "", vcode: str = ""
     ) -> None:
@@ -382,7 +423,7 @@ class BaiduPan:
         }
         if canonical_magnet.lower().startswith("magnet:"):
             body["type"] = "4"
-            body["selected_idx"] = "1"
+            body["selected_idx"] = self._magnet_selected_idx(canonical_magnet, norm, tok)
         # Baidu cloud_dl expects the typed answer in `input` and the challenge
         # token returned by the -19 response in `vcode`.
         if captcha_code and vcode:

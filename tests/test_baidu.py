@@ -93,9 +93,21 @@ def make_fake_baidu(state: FakeBaiduState):
                     {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
                 )
             method = params.get("method")
+            if method == "query_magnetinfo":
+                return httpx.Response(
+                    200,
+                    json={
+                        "magnet_info": [
+                            {"file_name": "trailer.mp4", "size": "100"},
+                            {"file_name": "movie.mkv", "size": "9000"},
+                            {"file_name": "readme.txt", "size": "10"},
+                        ]
+                    },
+                )
             if method == "add_task":
                 if str(params.get("source_url", "")).startswith("magnet:"):
                     assert params.get("type") == "4"
+                    assert params.get("selected_idx") == "2"
                 if state.captcha_required and (
                     params.get("input") != state.captcha_answer
                     or params.get("vcode") != state.captcha_token

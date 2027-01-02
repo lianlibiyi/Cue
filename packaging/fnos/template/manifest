@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 2.2.3-1 新增百度网盘云添加图形验证码流程：失败任务展示验证码图片并支持输入验证后继续提交，修正磁力 add_task 的 type 与 input/vcode 表单参数，完成真实百度网盘入库验证。
+changelog                  = 2.2.4-1 新增百度网盘云添加图形验证码流程（展示验证码图片、输入验证后继续提交）；磁力多文件种子自动选择最大视频文件，避免只下载首个广告或预告文件。
