@@ -463,6 +463,10 @@ class RetryOptions(Model):
     confirm_not_submitted: bool = False
 
 
+class CaptchaBody(Model):
+    code: str = Field(min_length=1, max_length=12)
+
+
 class AuthLoginBody(Model):
     password: str = Field(default="", max_length=256)
 
@@ -1010,7 +1014,7 @@ def create_app(
 
     @app.get("/api/tasks")
     def tasks():
-        return [] if is_demo else store.tasks()
+        return [] if is_demo else engine.decorate_tasks(store.tasks())
 
     @app.post("/api/tasks")
     def task_create(body: Task):
@@ -1029,7 +1033,28 @@ def create_app(
         _guard_demo()
         with engine.lock:
             store.delete_task(tid)
+            engine.clear_captcha(tid)
         return {"ok": True}
+
+    @app.post("/api/tasks/{tid}/captcha")
+    def task_captcha(tid: str, body: CaptchaBody):
+        _guard_demo()
+        code = body.code.strip()
+        if not code:
+            raise ValueError("请输入验证码")
+        with engine.lock:
+            task = store.task(tid)
+            if not task:
+                raise ValueError("任务不存在")
+            if task["status"] != "failed":
+                raise ValueError("当前任务不需要输入验证码")
+            if not engine.submit_captcha(tid, code):
+                raise ValueError("验证码已过期，请点击“换一张”重新获取")
+            store.update_task(tid, status="queued", progress=0, message="正在提交验证码")
+            updated = store.task(tid)
+        engine.wake()
+        return updated
+
 
     @app.post("/api/tasks/{tid}/{action}")
     def task_action(tid: str, action: Literal["cancel", "retry"], body: RetryOptions | None = None):
@@ -1040,14 +1065,17 @@ def create_app(
             if not task:
                 raise ValueError("任务不存在")
             if action == "retry" and task["status"] in ("failed", "cancelled"):
+                engine.clear_captcha(tid)
                 store.update_task(tid, status="queued", progress=0, message="已安排重新提交")
                 woke = True
             elif (
                 action == "retry" and task["status"] == "needs_review" and body and body.confirm_not_submitted
             ):
+                engine.clear_captcha(tid)
                 store.update_task(tid, status="queued", progress=0, message="用户已核对远端无此任务，安排重新提交")
                 woke = True
             elif action == "cancel" and task["status"] == "queued":
+                engine.clear_captcha(tid)
                 store.update_task(tid, status="cancelled", message="已取消本地待提交任务")
                 store.release_watchlist_task(tid)
             else:
@@ -1056,6 +1084,7 @@ def create_app(
         if woke:
             engine.wake()
         return updated
+
 
     @app.get("/api/library")
     def library():
@@ -1445,7 +1474,7 @@ def create_app(
             "watched": _watched_state(),
             "ai": _ai_state(),
             "recommendations": store.ai_recommendations(),
-            "tasks": store.tasks(),
+            "tasks": engine.decorate_tasks(store.tasks()),
             "worker": {"enabled": worker, "last_tick": engine.last_tick, "message": engine.worker_error},
         }
 

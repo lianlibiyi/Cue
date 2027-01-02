@@ -1398,7 +1398,7 @@
       ? `${data.douban.id}:${data.douban.user_id}:${data.douban.nickname || ""}:${data.douban.enabled}:${data.douban.last_poll || 0}:${data.douban.message || ""}`
       : "";
     const tasks = (data.tasks || [])
-      .map((t) => `${t.id}:${t.status}:${Math.round(t.progress || 0)}:${t.message || ""}`)
+      .map((t) => `${t.id}:${t.status}:${Math.round(t.progress || 0)}:${t.message || ""}:${t.captcha?.id || ""}`)
       .join("|");
     const wl = (data.watchlist || [])
       .map((w) => `${w.id}:${w.status}:${w.task_id || ""}:${w.best_magnet ? 1 : 0}`)
@@ -1539,8 +1539,8 @@
           statusTone = "blue";
           statusMeta = `正在入库 ${driveShortLabel()}`;
         } else if (t.status === "failed") {
-          statusTone = "";
-          statusMeta = "入库失败";
+          statusTone = t.captcha ? "warn" : "";
+          statusMeta = t.captcha ? "需要验证码" : "入库失败";
         } else if (t.status === "needs_review") {
           statusTone = "warn";
           statusMeta = "入库待核对";
@@ -2977,6 +2977,7 @@
         .map((t) => {
           let badge = `<span class="badge blue">排队中</span>`;
           let extra = "";
+          let extraDetail = "";
           let actions = "";
           let subInfoHtml = `<span>${esc(t.folder || t.message || "")}</span>`;
 
@@ -2994,13 +2995,27 @@
             badge = `<span class="badge blue">正在入库</span>`;
             subInfoHtml = `<span>${esc(t.message || t.folder || "")}</span>`;
           } else if (t.status === "failed") {
-            badge = `<span class="badge danger">失败</span>`;
-            // 优先醒目展示真实 115 错误原因，不再被 t.folder 短路吞掉
-            subInfoHtml = `<span class="task-err-text">${esc(t.message || `提交失败，请检查${driveShortLabel()}登录态或离线配额`)}</span>`;
-            actions = `
-              <button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(t.id)}">重试</button>
-              <button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(t.id)}">移除</button>
-            `;
+            const cap = t.captcha;
+            if (cap && cap.image) {
+              badge = `<span class="badge warn">需要验证码</span>`;
+              subInfoHtml = `<span class="task-warn-text">${esc(t.message || "请输入百度网盘图形验证码后继续提交")}</span>`;
+              extraDetail = `
+                <div class="task-captcha-box" data-captcha-box="${esc(t.id)}">
+                  <img class="task-captcha-img" src="${esc(cap.image)}" alt="百度网盘验证码" />
+                  <input class="input task-captcha-input" type="text" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="输入图中验证码" data-captcha-input="${esc(t.id)}" aria-label="百度网盘验证码" />
+                  <button type="button" class="primary btn-sm" data-action="task-captcha" data-tid="${esc(t.id)}">验证并继续</button>
+                  <button type="button" class="text-link muted" data-action="task-captcha-refresh" data-tid="${esc(t.id)}">换一张</button>
+                </div>`;
+              actions = `<button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(t.id)}">移除</button>`;
+            } else {
+              badge = `<span class="badge danger">失败</span>`;
+              // 优先醒目展示真实 115 错误原因，不再被 t.folder 短路吞掉
+              subInfoHtml = `<span class="task-err-text">${esc(t.message || `提交失败，请检查${driveShortLabel()}登录态或离线配额`)}</span>`;
+              actions = `
+                <button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(t.id)}">重试</button>
+                <button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(t.id)}">移除</button>
+              `;
+            }
           } else if (t.status === "needs_review") {
             badge = `<span class="badge warn">待核对</span>`;
             subInfoHtml = `<span class="task-warn-text">${esc(t.message || "提交超时待核对")}</span>`;
@@ -3016,6 +3031,7 @@
               <div class="row-main">
                 <div class="row-title">${esc(cleanMovieTitle(t.title))}</div>
                 <div class="row-sub">${badge}${extra}${subInfoHtml}</div>
+                ${extraDetail}
               </div>
               <div class="row-actions">${actions}</div>
             </li>
@@ -5041,6 +5057,39 @@ volumes:
             btn.textContent = orig;
           }
         }
+      } else if (action === "task-captcha") {
+        if (btn.disabled) return;
+        const box = btn.closest(".task-captcha-box");
+        const input = box?.querySelector("[data-captcha-input]");
+        const code = String(input?.value || "").trim();
+        if (!code) {
+          showToast("请输入图中验证码");
+          input?.focus();
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await api(`/api/tasks/${encodeURIComponent(btn.dataset.tid)}/captcha`, {
+            method: "POST",
+            body: { code },
+          });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          showToast("已验证验证码，正在继续提交");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "task-captcha-refresh") {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await api(`/api/tasks/${encodeURIComponent(btn.dataset.tid)}/retry`, { method: "POST", body: {} });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          showToast("正在刷新验证码");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "task-retry") {
         if (btn.disabled) return;
         btn.disabled = true;
@@ -5429,6 +5478,13 @@ volumes:
         e.preventDefault();
         closeDrawer();
       }
+      return;
+    }
+
+    if (isTyping && e.key === "Enter" && e.target?.matches?.("[data-captcha-input]")) {
+      e.preventDefault();
+      const box = e.target.closest(".task-captcha-box");
+      box?.querySelector('[data-action="task-captcha"]')?.click();
       return;
     }
 

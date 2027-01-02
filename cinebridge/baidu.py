@@ -10,10 +10,12 @@ never returned by the API, and only sent to ``*.baidu.com`` hosts.
 
 from __future__ import annotations
 
+import base64
 import json
 import posixpath
 import re
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -27,6 +29,18 @@ _BAIDU_NOT_FOUND_ERRNOS = {-3, -9, 31066, 31064}
 
 class BaiduAuthError(ValueError):
     """Raised when the Baidu Netdisk cookie/session is invalid or expired."""
+
+
+class BaiduCaptchaRequired(ValueError):
+    """Raised when Baidu requires a per-request image captcha (challenge vcode token + img)."""
+
+    def __init__(self, vcode: str, img: str, message: str = ""):
+        super().__init__(
+            message
+            or "百度网盘需要验证码，请输入图中字符后继续提交（也可改用 115 网盘入库）"
+        )
+        self.vcode = str(vcode or "")
+        self.img = str(img or "")
 
 
 MEDIA_EXTS = {
@@ -349,48 +363,92 @@ class BaiduPan:
     def prepare(self, folder: str) -> str:
         return self._ensure_dir(normalize_cloud_path(folder, default="/"), create=True)
 
-    def submit(self, magnet: str, folder: str) -> None:
+    def submit(
+        self, magnet: str, folder: str, captcha_code: str = "", vcode: str = ""
+    ) -> None:
         canonical_magnet, _ = normalize_magnet(magnet)
         norm = normalize_cloud_path(folder, default="/")
         self._ensure_dir(norm, create=True)
         tok = self._get_bdstoken()
+        # Match the web client: only auth metadata goes in the query string;
+        # add_task fields (including captcha input/vcode) go in the form body.
+        body = {
+            "method": "add_task",
+            "app_id": BAIDU_APP_ID,
+            "task_from": "0",
+            "save_path": norm,
+            "source_url": canonical_magnet,
+            "t": str(int(time.time())),
+        }
+        if canonical_magnet.lower().startswith("magnet:"):
+            body["type"] = "4"
+            body["selected_idx"] = "1"
+        # Baidu cloud_dl expects the typed answer in `input` and the challenge
+        # token returned by the -19 response in `vcode`.
+        if captcha_code and vcode:
+            body["input"] = captcha_code
+            body["vcode"] = vcode
         r = self.http.post(
             "https://pan.baidu.com/rest/2.0/services/cloud_dl",
-            params={
-                **self._common(tok),
-                "method": "add_task",
-                "task_from": "0",
-                "selected_idx": "1",
-                "save_path": norm,
-                "source_url": canonical_magnet,
-                "t": str(int(time.time())),
-            },
+            params=self._common(tok),
+            data=body,
         )
-        if r.status_code >= 400:
-            try:
-                err_obj = r.json()
-            except Exception:
-                err_obj = {}
-            if isinstance(err_obj, dict) and err_obj:
-                err_code = self._errno(err_obj)
-                err_msg = self._remote_msg(err_obj)
-                if err_code == -19 or "验证码" in err_msg or "vcode" in err_msg.lower():
-                    raise ValueError(
-                        "百度网盘触发安全验证（需要验证码），请先在百度网盘 App/网页完成验证或稍后再试，也可改用 115 网盘入库"
-                    )
-                if err_code in _BAIDU_AUTH_ERRNOS or "重新登录" in err_msg:
+        try:
+            obj = r.json()
+        except Exception:
+            obj = {}
+        if isinstance(obj, dict) and obj:
+            code = self._errno(obj)
+            msg = self._remote_msg(obj)
+            if code == -19 or "验证码" in msg or "vcode" in msg.lower():
+                token = str(obj.get("vcode") or "")
+                img = str(obj.get("img") or "")
+                if token and img:
+                    raise BaiduCaptchaRequired(token, img)
+                raise ValueError(
+                    "百度网盘需要验证码，请在网盘页面完成安全验证后重试（也可改用 115 网盘入库）"
+                )
+            if r.status_code >= 400:
+                if code in _BAIDU_AUTH_ERRNOS or "重新登录" in msg:
                     raise BaiduAuthError("百度网盘登录已失效，请重新获取 Cookie 绑定")
-                raise ValueError(f"百度网盘提交离线任务被拒绝（HTTP {r.status_code}）：{err_msg or f'错误码 {err_code}'}")
-            raise ValueError(f"百度网盘提交离线任务被拒绝（HTTP {r.status_code}），请稍后再试或检查账号登录状态")
+                raise ValueError(
+                    f"百度网盘提交离线任务被拒绝（HTTP {r.status_code}）：{msg or f'错误码 {code}'}"
+                )
+            if code == 0:
+                return
+            if code in _BAIDU_AUTH_ERRNOS or "重新登录" in msg:
+                raise BaiduAuthError("百度网盘登录已失效，请重新获取 Cookie 绑定")
+            raise ValueError(f"百度网盘离线添加失败：{msg or f'错误码 {code}'}")
+        if r.status_code >= 400:
+            raise ValueError(
+                f"百度网盘提交离线任务被拒绝（HTTP {r.status_code}），请稍后再试或检查账号登录状态"
+            )
         r.raise_for_status()
-        obj = self._parse_json(r, "提交百度网盘离线任务")
-        code = self._errno(obj)
-        if code == 0:
-            return
-        if code in _BAIDU_AUTH_ERRNOS:
-            raise BaiduAuthError("百度网盘登录已失效，请重新获取 Cookie 绑定")
-        msg = self._remote_msg(obj)
-        raise ValueError(f"百度网盘离线添加失败：{msg or f'错误码 {code}'}")
+        raise ValueError("百度网盘离线添加失败：返回内容无法识别")
+
+    def fetch_captcha_image(self, url: str) -> str:
+        """Fetch a Baidu captcha image through the authenticated session as a data URL."""
+        try:
+            parsed = urlsplit(str(url or "").strip())
+        except ValueError:
+            return ""
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not (host == "pan.baidu.com" or host.endswith(".baidu.com")):
+            return ""
+        target = parsed.geturl()
+        try:
+            r = self.http.get(target, timeout=10.0)
+            if r.status_code != 200 or not r.content or len(r.content) > 512 * 1024:
+                return target
+            mime = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if mime == "image/jpg":
+                mime = "image/jpeg"
+            if mime not in ("image/jpeg", "image/png", "image/gif", "image/webp"):
+                mime = "image/jpeg"
+            encoded = base64.b64encode(r.content).decode("ascii")
+            return f"data:{mime};base64,{encoded}"
+        except Exception:
+            return target
 
     def _list_tasks(self) -> list[dict]:
         r = self.http.post(

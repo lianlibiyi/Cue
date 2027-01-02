@@ -10,7 +10,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .ai import request_recommendations
-from .baidu import BaiduAuthError, BaiduPan
+from .baidu import BaiduAuthError, BaiduCaptchaRequired, BaiduPan
 from .cd2 import CD2
 from .connectors import (
     AlistSource,
@@ -65,6 +65,8 @@ class Engine:
         self._ai_gate = threading.Lock()
         self._search_cache: dict[tuple, tuple[float, list[dict]]] = {}
         self._verify_retries: dict[str, int] = {}
+        self._captcha_challenges: dict[str, dict] = {}
+        self._captcha_answers: dict[str, dict] = {}
         self._last_auth_event_ts = 0.0
         self.stop_event = threading.Event()
         self.wake_event = threading.Event()
@@ -77,6 +79,62 @@ class Engine:
     def stop(self):
         self.stop_event.set()
         self.wake_event.set()
+
+    # ---------- Baidu per-request captcha challenges ----------
+
+    def _prune_captchas_locked(self):
+        cutoff = time.time() - 1800
+        for key in [k for k, v in self._captcha_challenges.items() if float(v.get("created", 0)) < cutoff]:
+            self._captcha_challenges.pop(key, None)
+
+    def remember_captcha(self, tid: str, exc: BaiduCaptchaRequired, remote=None):
+        image = ""
+        if remote is not None and hasattr(remote, "fetch_captcha_image"):
+            try:
+                image = remote.fetch_captcha_image(exc.img)
+            except Exception:
+                image = ""
+        image = image or exc.img
+        with self.lock:
+            self._prune_captchas_locked()
+            self._captcha_challenges[tid] = {
+                "id": uuid.uuid4().hex[:12],
+                "vcode": exc.vcode,
+                "image": image,
+                "created": time.time(),
+            }
+            self._captcha_answers.pop(tid, None)
+
+    def clear_captcha(self, tid: str):
+        with self.lock:
+            self._captcha_challenges.pop(tid, None)
+            self._captcha_answers.pop(tid, None)
+
+    def submit_captcha(self, tid: str, code: str) -> bool:
+        code = str(code or "").strip()
+        if not code:
+            raise ValueError("请输入验证码")
+        with self.lock:
+            challenge = self._captcha_challenges.pop(tid, None)
+            if not challenge or not challenge.get("vcode"):
+                return False
+            self._captcha_answers[tid] = {"code": code, "vcode": challenge["vcode"]}
+            return True
+
+    def decorate_tasks(self, tasks: list[dict]) -> list[dict]:
+        out = []
+        with self.lock:
+            for task in tasks:
+                item = dict(task)
+                if item.get("status") == "failed":
+                    challenge = self._captcha_challenges.get(item["id"])
+                    if challenge:
+                        item["captcha"] = {
+                            "id": challenge["id"],
+                            "image": challenge["image"],
+                        }
+                out.append(item)
+        return out
 
     def _builtin_source_conn(self) -> dict:
         tok = (
@@ -252,6 +310,8 @@ class Engine:
                 break
             connection = self.store.connection(task["downloader_id"], private=True)
             remote = None
+            with self.lock:
+                captcha_answer = self._captcha_answers.pop(task["id"], None)
             try:
                 if not connection or not connection["enabled"]:
                     raise ValueError("下载连接不可用或已停用")
@@ -271,15 +331,38 @@ class Engine:
                     else:
                         msg = "准备目录失败；请检查 CD2 连接和目录权限"
                 with self.lock:
+                    self._captcha_challenges.pop(task["id"], None)
+                    self._captcha_answers.pop(task["id"], None)
                     self.store.update_task(task["id"], status="failed", message=msg)
             else:
                 try:
-                    remote.submit(task["magnet"], task["folder"])
+                    if captcha_answer and isinstance(remote, BaiduPan):
+                        remote.submit(
+                            task["magnet"],
+                            task["folder"],
+                            captcha_code=captcha_answer["code"],
+                            vcode=captcha_answer["vcode"],
+                        )
+                    else:
+                        remote.submit(task["magnet"], task["folder"])
                     with self.lock:
+                        self._captcha_challenges.pop(task["id"], None)
+                        self._captcha_answers.pop(task["id"], None)
                         self.store.update_task(
                             task["id"], status="submitted", message="已提交到离线队列，等待远端下载"
                         )
+                except BaiduCaptchaRequired as exc:
+                    self.remember_captcha(task["id"], exc, remote)
+                    with self.lock:
+                        self.store.update_task(
+                            task["id"],
+                            status="failed",
+                            message="百度网盘需要验证码，请输入图中字符后继续提交",
+                        )
                 except Exception as exc:
+                    with self.lock:
+                        self._captcha_challenges.pop(task["id"], None)
+                        self._captcha_answers.pop(task["id"], None)
                     if isinstance(exc, AUTH_ERRORS):
                         self._report_auth_expired(str(exc))
                     if is_safe_user_error(exc):

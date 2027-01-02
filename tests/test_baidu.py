@@ -11,7 +11,13 @@ from fastapi.testclient import TestClient
 
 from cinebridge import app as app_mod
 from cinebridge.app import create_app
-from cinebridge.baidu import BaiduAuthError, BaiduPan, cookie_has_bduss, normalize_cookie
+from cinebridge.baidu import (
+    BaiduAuthError,
+    BaiduCaptchaRequired,
+    BaiduPan,
+    cookie_has_bduss,
+    normalize_cookie,
+)
 from cinebridge.core import Store
 from cinebridge.engine import Engine
 
@@ -29,6 +35,9 @@ class FakeBaiduState:
         self.submitted: list[dict] = []
         self.auth_fail = False
         self.add_errno = 0
+        self.captcha_required = False
+        self.captcha_token = "cap-token-123"
+        self.captcha_answer = "AB12"
 
     def add_dir(self, path: str):
         cur = ""
@@ -43,6 +52,10 @@ def make_fake_baidu(state: FakeBaiduState):
         host = request.url.host
         path = request.url.path
         params = dict(request.url.params)
+        if path == "/genimage":
+            return httpx.Response(
+                200, content=b"\xff\xd8\xff\xe0fakejpeg", headers={"content-type": "image/jpeg"}
+            )
         if state.auth_fail:
             return httpx.Response(200, json={"errno": -6, "show_msg": "请重新登录"})
         if host == "pcs.baidu.com" and path == "/rest/2.0/pcs/quota":
@@ -74,9 +87,29 @@ def make_fake_baidu(state: FakeBaiduState):
             state.add_dir(target)
             return httpx.Response(200, json={"errno": 0, "fs_id": 1})
         if path == "/rest/2.0/services/cloud_dl":
-            method = params.get("method")
             assert params.get("bdstoken") == "tok-xyz"
+            if request.content:
+                params.update(
+                    {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+                )
+            method = params.get("method")
             if method == "add_task":
+                if str(params.get("source_url", "")).startswith("magnet:"):
+                    assert params.get("type") == "4"
+                if state.captcha_required and (
+                    params.get("input") != state.captcha_answer
+                    or params.get("vcode") != state.captcha_token
+                ):
+                    return httpx.Response(
+                        403,
+                        json={
+                            "error_code": -19,
+                            "error_msg": "vcode is needed",
+                            "show_msg": "需要验证码",
+                            "vcode": state.captcha_token,
+                            "img": "https://pan.baidu.com/genimage?test",
+                        },
+                    )
                 if state.add_errno:
                     return httpx.Response(200, json={"error_code": state.add_errno, "error_msg": "任务已存在"})
                 save_path = params.get("save_path", "")
@@ -438,3 +471,127 @@ def test_baidu_submit_vcode_403_reports_security_verification():
         p.submit(SAMPLE_MAGNET, "/Cue影音")
     with pytest.raises(ValueError, match="115 网盘"):
         p.submit(SAMPLE_MAGNET, "/Cue影音")
+
+
+def test_baidu_submit_captcha_challenge_and_solve():
+    state = FakeBaiduState()
+    state.captcha_required = True
+    p = BaiduPan({"cookie": COOKIE, "root": "/Cue影音"}, http=baidu_http(state))
+
+    with pytest.raises(BaiduCaptchaRequired) as excinfo:
+        p.submit(SAMPLE_MAGNET, "/Cue影音")
+    exc = excinfo.value
+    assert exc.vcode == state.captcha_token
+    assert exc.img == "https://pan.baidu.com/genimage?test"
+    assert "需要验证码" in str(exc)
+    image = p.fetch_captcha_image(exc.img)
+    assert image.startswith("data:image/jpeg;base64,")
+    assert state.submitted == []
+
+    p.submit(SAMPLE_MAGNET, "/Cue影音", captcha_code="AB12", vcode=exc.vcode)
+    assert len(state.submitted) == 1
+
+
+def test_engine_baidu_captcha_challenge_roundtrip(tmp_path):
+    state = FakeBaiduState()
+    state.captcha_required = True
+    store = Store(tmp_path)
+    store.set_setting("mode", "115")
+    store.set_setting("drive_kind", "baidu")
+    store.save_connection(
+        {
+            "id": "baidu-direct",
+            "name": "百度网盘 · 测试号",
+            "kind": "baidu",
+            "config": {"cookie": COOKIE, "account": "测试号", "uid": "10001", "root": "/Cue影音"},
+            "enabled": True,
+        }
+    )
+    item = store.cache_resource(
+        {
+            "title": "Dune 2024",
+            "name": "Dune.2024.2160p.mkv",
+            "year": 2024,
+            "resolution": 2160,
+            "magnet": SAMPLE_MAGNET,
+            "size": 5_000_000_000,
+            "format": "magnet",
+        },
+        "import",
+    )
+    engine = Engine(store, downloader_factory=lambda c: BaiduPan(c["config"], http=baidu_http(state)))
+    task = engine.enqueue_resource(item["id"])
+
+    engine.tick()
+    failed = store.task(task["id"])
+    assert failed["status"] == "failed"
+    assert "需要验证码" in failed["message"]
+    decorated = engine.decorate_tasks(store.tasks())
+    captcha = next(t["captcha"] for t in decorated if t["id"] == task["id"])
+    assert captcha["image"].startswith("data:image/jpeg;base64,")
+    assert "vcode" not in captcha
+    assert state.submitted == []
+
+    # Wrong code refreshes the challenge instead of submitting.
+    assert engine.submit_captcha(task["id"], "WR9") is True
+    store.update_task(task["id"], status="queued", progress=0, message="正在提交验证码")
+    engine.tick()
+    assert store.task(task["id"])["status"] == "failed"
+    decorated2 = engine.decorate_tasks(store.tasks())
+    captcha2 = next(t["captcha"] for t in decorated2 if t["id"] == task["id"])
+    assert captcha2["id"] != captcha["id"]
+    assert state.submitted == []
+
+    # Correct code reaches add_task with input/vcode and moves to downloading.
+    assert engine.submit_captcha(task["id"], "AB12") is True
+    store.update_task(task["id"], status="queued", progress=0, message="正在提交验证码")
+    engine.tick()
+    final = store.task(task["id"])
+    assert final["status"] == "downloading"
+    assert len(state.submitted) == 1
+    assert "captcha" not in next(t for t in engine.decorate_tasks(store.tasks()) if t["id"] == task["id"])
+
+
+def test_task_captcha_api_requires_challenge_and_queues_answer(tmp_path):
+    app = create_app(tmp_path, worker=False)
+    client = TestClient(app)
+    store = app.state.store
+    engine = app.state.engine
+    conn = store.save_connection(
+        {
+            "id": "baidu-direct",
+            "name": "百度网盘 · 测试号",
+            "kind": "baidu",
+            "config": {"cookie": COOKIE, "account": "测试号", "uid": "10001", "root": "/Cue影音"},
+            "enabled": True,
+        }
+    )
+    store.set_setting("mode", "115")
+    store.set_setting("drive_kind", "baidu")
+    item = store.cache_resource(
+        {"title": "Dune 2024", "magnet": SAMPLE_MAGNET, "format": "magnet"}, "import"
+    )
+    task = client.post("/api/tasks", json={"resource_id": item["id"]}).json()
+    tid = task["id"]
+    with engine.lock:
+        store.update_task(tid, status="failed", message="百度网盘需要验证码，请输入图中字符后继续提交")
+        engine._captcha_challenges[tid] = {
+            "id": "cap1",
+            "vcode": "cap-token-123",
+            "image": "data:image/jpeg;base64,abc",
+            "created": 1_800_000_000,
+        }
+
+    st = client.get("/api/cue/state").json()
+    captcha_task = next(t for t in st["tasks"] if t["id"] == tid)
+    assert captcha_task["captcha"] == {"id": "cap1", "image": "data:image/jpeg;base64,abc"}
+
+    bad = client.post(f"/api/tasks/{tid}/captcha", json={"code": ""})
+    assert bad.status_code == 422
+    ok = client.post(f"/api/tasks/{tid}/captcha", json={"code": "AB12"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "queued"
+    assert engine._captcha_answers[tid] == {"code": "AB12", "vcode": "cap-token-123"}
+    again = client.post(f"/api/tasks/{tid}/captcha", json={"code": "AB12"})
+    assert again.status_code == 400
+    assert conn["id"] == task["downloader_id"]

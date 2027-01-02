@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 2.2.2-1 修复远端完成但无媒体文件时任务在“正在验证”和“待核对”之间循环的问题；百度安全验证（需要验证码）改为明确失败提示；保留 2.2.1 的文案修复与 BDMV 离线提示。
+changelog                  = 2.2.3-1 新增百度网盘云添加图形验证码流程：失败任务展示验证码图片并支持输入验证后继续提交，修正磁力 add_task 的 type 与 input/vcode 表单参数，完成真实百度网盘入库验证。

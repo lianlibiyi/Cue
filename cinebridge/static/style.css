@@ -1141,6 +1141,37 @@ input[type="search"]::-webkit-search-results-decoration {
   border-color: rgba(41, 151, 255, 0.36) !important;
 }
 
+.task-captcha-box {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.task-captcha-img {
+  width: 120px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #fff;
+  flex: none;
+}
+
+.task-captcha-input {
+  width: 132px;
+  min-height: 36px;
+  padding: 6px 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 13px;
+}
+
+.task-captcha-box .btn-sm {
+  min-height: 36px;
+}
+
 .task-err-text {
   color: #ff8780;
   font-weight: 500;
